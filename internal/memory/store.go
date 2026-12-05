@@ -214,6 +214,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 		// Multi-user (Phase 3): each session belongs to a user. NULL owner =
 		// legacy/shared session (pre-migration, or the single-user default).
 		`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS owner_id BIGINT`,
+		`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS surface TEXT NOT NULL DEFAULT 'web'`,
 		`CREATE INDEX IF NOT EXISTS sessions_owner_idx ON sessions(owner_id)`,
 		`CREATE TABLE IF NOT EXISTS agent_config (
 			key        TEXT PRIMARY KEY,
@@ -605,15 +606,21 @@ func (s *Store) DeleteNotification(ctx context.Context, sessionID string, id int
 type Session struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
+	Surface   string    `json:"surface"`
 	CreatedAt time.Time `json:"createdAt"`
 }
+
+const (
+	SessionSurfaceWeb     = "web"
+	SessionSurfaceDesktop = "desktop"
+)
 
 // ListSessions returns sessions owned by ownerID; pass nil to list every session
 // (admin / internal use). Multi-user callers pass the current user's id so each
 // user only ever sees their own sessions.
 func (s *Store) ListSessions(ctx context.Context, ownerID *int64) ([]Session, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, created_at FROM sessions
+		SELECT id, name, surface, created_at FROM sessions
 		WHERE ($1::bigint IS NULL OR owner_id = $1)
 		ORDER BY created_at ASC
 	`, ownerID)
@@ -624,7 +631,7 @@ func (s *Store) ListSessions(ctx context.Context, ownerID *int64) ([]Session, er
 	var sessions []Session
 	for rows.Next() {
 		var sess Session
-		if err := rows.Scan(&sess.ID, &sess.Name, &sess.CreatedAt); err != nil {
+		if err := rows.Scan(&sess.ID, &sess.Name, &sess.Surface, &sess.CreatedAt); err != nil {
 			return nil, err
 		}
 		sessions = append(sessions, sess)
@@ -653,6 +660,31 @@ func (s *Store) UpsertSession(ctx context.Context, id, name string, ownerID *int
 		ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
 	`, id, name, ownerID)
 	return err
+}
+
+// CreateSession records a new conversation's surface without replacing an
+// existing conversation if concurrent creations selected the same id.
+func (s *Store) CreateSession(ctx context.Context, id, name, surface string, ownerID *int64) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO sessions (id, name, surface, owner_id) VALUES ($1, $2, $3, $4)
+	`, id, name, surface, ownerID)
+	return err
+}
+
+// UpdateSession changes metadata only. It never creates a missing conversation,
+// changes its owner, or rewrites history and resources. A nil owner is reserved
+// for single-owner/internal callers, as in ListSessions.
+func (s *Store) UpdateSession(ctx context.Context, id string, name, surface *string, ownerID *int64) (Session, bool, error) {
+	var session Session
+	err := s.pool.QueryRow(ctx, `
+		UPDATE sessions SET name = COALESCE($2::text, name), surface = COALESCE($3::text, surface)
+		WHERE id = $1 AND ($4::bigint IS NULL OR owner_id = $4)
+		RETURNING id, name, surface, created_at
+	`, id, name, surface, ownerID).Scan(&session.ID, &session.Name, &session.Surface, &session.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, false, nil
+	}
+	return session, err == nil, err
 }
 
 // SessionOwner returns the owner of a session (nil if none/legacy), and whether

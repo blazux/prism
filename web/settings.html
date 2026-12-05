@@ -1201,7 +1201,7 @@ async function renderResourcesTab(container) {
   const refresh = async () => {
     setBusy(true); status.textContent = 'Loading resources…'
     try {
-      const response = await settingsFetch('/api/sessions')
+      const response = await settingsFetch('/api/sessions?includeSystem=1')
       if (!response.ok) throw new Error('Could not load workspaces.')
       sessions = (await response.json()).sessions || []
       rows = await PrismResources.request(null)

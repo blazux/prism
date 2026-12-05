@@ -48,11 +48,13 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		// Hide the reserved sessions: "assistant" (the global apps' agent) and
-		// "telegram" (the per-user Telegram bridge). They are not user workspaces
-		// and must not look selectable/editable; chat reaches them by id.
+		// Dedicated clients reach their conversations by id. Keep them out of
+		// the web workspace picker without changing their history or widgets.
 		visible := sessions[:0]
 		for _, sess := range sessions {
+			if sess.Surface == memory.SessionSurfaceDesktop && r.URL.Query().Get("includeSystem") != "1" {
+				continue
+			}
 			switch userPrefixRe.ReplaceAllString(sess.ID, "") {
 			case "assistant", "telegram":
 				if r.URL.Query().Get("includeSystem") != "1" {
@@ -64,7 +66,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		rows := make([]map[string]any, 0, len(visible))
 		s.runsMu.Lock()
 		for _, session := range visible {
-			row := map[string]any{"id": session.ID, "name": session.Name, "createdAt": session.CreatedAt}
+			row := map[string]any{"id": session.ID, "name": session.Name, "surface": session.Surface, "createdAt": session.CreatedAt}
 			if run := s.runs[runKey(&Client{user: currentUser(r), sessionID: session.ID})]; run != nil {
 				run.mu.Lock()
 				row["runStatus"] = run.status
@@ -79,13 +81,25 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 
 	case "POST":
 		var body struct {
-			Name string `json:"name"`
+			Name    string          `json:"name"`
+			Surface json.RawMessage `json:"surface"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
 			http.Error(w, "name required", 400)
 			return
 		}
-		id, ok := s.sessionFor(r, body.Name)
+		surface := memory.SessionSurfaceWeb
+		if len(body.Surface) > 0 {
+			var value string
+			if json.Unmarshal(body.Surface, &value) != nil || !validSessionSurface(value) {
+				http.Error(w, "invalid surface", http.StatusBadRequest)
+				return
+			}
+			surface = value
+		}
+		// Creation starts from a display name; subsequent requests carry an
+		// exact storage id, which may be longer because of a unique suffix.
+		id, ok := s.sessionFor(r, sanitizeSessionID(body.Name))
 		if !ok || id == "" {
 			http.Error(w, "invalid name", 400)
 			return
@@ -100,7 +114,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		for i := 2; taken[id]; i++ {
 			id = fmt.Sprintf("%s-%d", base, i)
 		}
-		if err := ms.UpsertSession(r.Context(), id, body.Name, owner); err != nil {
+		if err := ms.CreateSession(r.Context(), id, body.Name, surface, owner); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
@@ -108,7 +122,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		delete(s.deletingSessions, id)
 		s.runsMu.Unlock()
 		os.MkdirAll(filepath.Join(s.cfg.PluginDir, id), 0755)
-		json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "name": body.Name})
+		json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "name": body.Name, "surface": surface})
 
 	default:
 		http.Error(w, "method not allowed", 405)
@@ -194,22 +208,41 @@ func (s *Server) handleSessionByID(w http.ResponseWriter, r *http.Request) {
 
 	case "PATCH":
 		var body struct {
-			Name string `json:"name"`
+			Name    *string         `json:"name"`
+			Surface json.RawMessage `json:"surface"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
-			http.Error(w, "name required", 400)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (body.Name == nil && len(body.Surface) == 0) || (body.Name != nil && *body.Name == "") {
+			http.Error(w, "name or surface required", http.StatusBadRequest)
 			return
 		}
-		if err := ms.UpsertSession(r.Context(), id, body.Name, ownerPtr(currentUser(r))); err != nil {
+		var surface *string
+		if len(body.Surface) > 0 {
+			var value string
+			if json.Unmarshal(body.Surface, &value) != nil || !validSessionSurface(value) {
+				http.Error(w, "invalid surface", http.StatusBadRequest)
+				return
+			}
+			surface = &value
+		}
+		session, exists, err := ms.UpdateSession(r.Context(), id, body.Name, surface, ownerPtr(currentUser(r)))
+		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
+		if !exists {
+			http.Error(w, "session not found", http.StatusNotFound)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "name": body.Name})
+		json.NewEncoder(w).Encode(session)
 
 	default:
 		http.Error(w, "method not allowed", 405)
 	}
+}
+
+func validSessionSurface(surface string) bool {
+	return surface == memory.SessionSurfaceWeb || surface == memory.SessionSurfaceDesktop
 }
 
 // loadPersonality returns a session's OWN editable adaptation. The shared base

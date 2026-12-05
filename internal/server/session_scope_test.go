@@ -80,3 +80,19 @@ func TestLongSessionIDRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestLongMonoSessionIDRoundTrip(t *testing.T) {
+	s := &Server{}
+	for _, u := range []*memory.User{nil, serviceUser} {
+		for _, id := range []string{"prism-desktop-01234567-espace-de", "prism-desktop-01234567-espace-de-2", "prism-desktop-01234567-espace-de-3"} {
+			if got, ok := s.sessionFor(reqAs(u), id); !ok || got != id {
+				t.Fatalf("stored mono id %q became %q (allowed=%v)", id, got, ok)
+			}
+		}
+	}
+	// An unprefixed canonical id still enters the authenticated user's
+	// namespace in multi-user mode; preserving mono ids must not bypass it.
+	if got, ok := s.sessionFor(reqAs(&memory.User{ID: 42}), "prism-desktop-01234567-espace-de-2"); !ok || got != "u42-prism-desktop-01234567-espace-de" {
+		t.Fatalf("multi-user id escaped its namespace: %q, %v", got, ok)
+	}
+}
