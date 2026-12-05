@@ -233,14 +233,6 @@ func (s *Server) captionModel() string {
 	return s.cfg.Model
 }
 
-// newEmbedder returns the RAG embedder for the embedding backend.
-func (s *Server) newEmbedder() *rag.Embedder {
-	if s.embedBackend() == "openai" {
-		return rag.NewOpenAIEmbedder(s.cfg.OpenAIBaseURL, s.cfg.OpenAIAPIKey, s.cfg.EmbedModel)
-	}
-	return rag.NewEmbedder(s.cfg.OllamaURL, s.cfg.EmbedModel)
-}
-
 // newCaptioner returns the RAG vision captioner for the embedding backend.
 func (s *Server) newCaptioner() *rag.Captioner {
 	if s.embedBackend() == "openai" {

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type VaultProvider struct{ Dir string }
@@ -137,7 +138,11 @@ func sanitizeFilename(s string) string {
 	s = strings.NewReplacer("/", "-", "\\", "-", ":", "-", "\n", " ", "\r", " ", "\x00", "", "\"", "'").Replace(s)
 	s = strings.Trim(strings.TrimSpace(s), ". ")
 	if len(s) > 120 {
-		s = strings.TrimSpace(s[:120])
+		end := 120
+		for end > 0 && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		s = strings.TrimSpace(s[:end])
 	}
 	return s
 }

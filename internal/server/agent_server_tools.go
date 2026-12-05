@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -101,18 +102,22 @@ func (s *Server) webhookTool(ms *memory.Store, scope string) agent.ServerTool {
 	// for this user (u<id>-<board>), so a webhook can only be pointed at one of
 	// the caller's own boards — mirrors Server.sessionFor for the REST handler.
 	namespaceSession := func(id string) (string, error) {
-		id = sanitizeSessionID(id)
-		if id == "" || scope == "global" {
-			return id, nil
+		if id == "" {
+			return "", nil
 		}
-		mine := scope + "-"
-		if strings.HasPrefix(id, mine) {
-			return id, nil
+		u := serviceUser
+		if scope != "global" {
+			uid, err := strconv.ParseInt(strings.TrimPrefix(scope, "u"), 10, 64)
+			if err != nil || uid <= 0 || !strings.HasPrefix(scope, "u") {
+				return "", fmt.Errorf("invalid webhook owner scope")
+			}
+			u = &memory.User{ID: uid}
 		}
-		if userPrefixRe.MatchString(id) {
+		session, ok := sessionIDForUser(u, id)
+		if !ok {
 			return "", fmt.Errorf("session %q belongs to another user — name one of your own workspaces", id)
 		}
-		return mine + id, nil
+		return session, nil
 	}
 	own := func(ctx context.Context, id string) (memory.WebhookRow, string, error) {
 		if id == "" {

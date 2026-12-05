@@ -117,6 +117,10 @@ func TestVaultWritesAreAtomic(t *testing.T) {
 	if err := os.WriteFile(path, []byte("original"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +137,7 @@ func TestVaultWritesAreAtomic(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("temporary file left behind: %d entries", len(entries))
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0644 {
+	if info, _ := os.Stat(path); info.Mode().Perm() != before.Mode().Perm() {
 		t.Fatalf("mode = %v", info.Mode().Perm())
 	}
 }

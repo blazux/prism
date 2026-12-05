@@ -16,7 +16,6 @@ import (
 	stdmail "net/mail"
 	"net/smtp"
 	"net/textproto"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -472,23 +471,6 @@ func addrList(list []imap.Address) string {
 		}
 	}
 	return strings.Join(parts, ", ")
-}
-
-// emailRE extracts bare addresses from a "Name <a@b>, c@d" header value.
-var emailRE = regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`)
-
-func extractEmails(s string) []string {
-	found := emailRE.FindAllString(s, -1)
-	seen := map[string]bool{}
-	var out []string
-	for _, e := range found {
-		le := strings.ToLower(e)
-		if !seen[le] {
-			seen[le] = true
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 // SetSeen marks a message read (\Seen) or unread on the server.

@@ -187,8 +187,11 @@ func (s *Server) beginRunRequest(c *Client, cancel context.CancelFunc, content s
 		return nil, fmt.Errorf("a task is already running in this conversation")
 	}
 	if s.deletingSessions[c.sessionID] {
-		return nil, fmt.Errorf("this workspace is being deleted")
+		return nil, fmt.Errorf("this conversation is unavailable during workspace maintenance")
 	}
+	// Consume invalidations under the same gate as run creation. A chat may
+	// have been preparing while another tab cleared the conversation.
+	c.refreshHistory()
 	active := 0
 	for _, r := range s.runs {
 		if (r.owner.user == nil && c.user == nil) || (r.owner.user != nil && c.user != nil && r.owner.user.ID == c.user.ID) {
@@ -372,6 +375,12 @@ func (s *Server) finishRun(r *chatRun, ctx context.Context) {
 // its parent/subagents have stopped writing. The gate prevents a new run from
 // starting between cancellation and deletion.
 func (s *Server) quiesceSession(ctx context.Context, c *Client) (func(bool), error) {
+	return s.quiesceSessionWork(ctx, c, false)
+}
+
+// conversationOnly keeps independent widget tool calls running when clearing
+// chat, while both paths block new work until their mutation is complete.
+func (s *Server) quiesceSessionWork(ctx context.Context, c *Client, conversationOnly bool) (func(bool), error) {
 	key := c.sessionID
 	s.runsMu.Lock()
 	if s.deletingSessions == nil {
@@ -379,7 +388,7 @@ func (s *Server) quiesceSession(ctx context.Context, c *Client) (func(bool), err
 	}
 	if s.deletingSessions[key] {
 		s.runsMu.Unlock()
-		return nil, fmt.Errorf("workspace deletion already in progress")
+		return nil, fmt.Errorf("workspace maintenance already in progress")
 	}
 	s.deletingSessions[key] = true
 	var pending []<-chan struct{}
@@ -392,6 +401,9 @@ func (s *Server) quiesceSession(ctx context.Context, c *Client) (func(bool), err
 		}
 	}
 	for job := range s.sessionJobs[key] {
+		if conversationOnly && !job.agentTurn {
+			continue
+		}
 		job.cancel()
 		pending = append(pending, job.done)
 	}
@@ -413,10 +425,10 @@ func (s *Server) quiesceSession(ctx context.Context, c *Client) (func(bool), err
 		case <-done:
 		case <-ctx.Done():
 			release(false)
-			return nil, fmt.Errorf("agent has not stopped yet; retry deletion: %w", ctx.Err())
+			return nil, fmt.Errorf("agent has not stopped yet; retry the operation: %w", ctx.Err())
 		}
 	}
-	if s.docker != nil {
+	if !conversationOnly && s.docker != nil {
 		if err := s.docker.CheckExecutions(ctx, key); err != nil {
 			release(false)
 			return nil, err

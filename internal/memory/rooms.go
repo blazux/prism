@@ -217,11 +217,6 @@ func (s *Store) AddReaction(ctx context.Context, msgID, userID int64, emoji stri
 	return err
 }
 
-func (s *Store) RemoveReaction(ctx context.Context, msgID, userID int64, emoji string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM room_reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3`, msgID, userID, emoji)
-	return err
-}
-
 // MessageReactions returns all reactions on a message (for broadcasting fresh state).
 func (s *Store) MessageReactions(ctx context.Context, msgID int64) ([]RoomReaction, error) {
 	rows, err := s.pool.Query(ctx, `SELECT message_id, user_id, emoji FROM room_reactions WHERE message_id = $1`, msgID)

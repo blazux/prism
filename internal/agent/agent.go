@@ -246,7 +246,7 @@ func (a *Agent) effectiveLimits() (maxIter int, thinking bool) {
 	return maxIter, thinking
 }
 
-// leanPrompt resolves the prompt profile the same way effectiveLimits resolves
+// promptProfile resolves the prompt profile the same way effectiveLimits resolves
 // the budget: override → config → guided (false). Guided is the deliberate
 // default: a Prism deployment normally runs a small local model (Ollama/vLLM),
 // and lean is the marginal case a user opts into by hand.
@@ -262,7 +262,6 @@ func (a *Agent) promptProfile() string {
 	}
 	return memory.ResolvePromptProfile("", a.limits.LeanPrompt != nil && *a.limits.LeanPrompt)
 }
-func (a *Agent) leanPrompt() bool { return a.promptProfile() != "guided" }
 
 // reasoningEffort resolves the reasoning budget the same way: override →
 // config → "" (the backend's default applies).
@@ -494,13 +493,24 @@ func (a *Agent) ResetHistory() error {
 			return fmt.Errorf("clear history: %w", err)
 		}
 	}
+	a.forgetHistoryLocked()
+	return nil
+}
+
+// ForgetHistory discards this agent's cached conversation after a reset from
+// another client. It never writes the store, which may already contain new turns.
+func (a *Agent) ForgetHistory() {
+	a.histMu.Lock()
+	defer a.histMu.Unlock()
+	a.forgetHistoryLocked()
+}
+
+func (a *Agent) forgetHistoryLocked() {
 	a.history = []ollama.Message{}
 	a.pendingPersisted = nil
 	a.toolSeq = 0
 	a.historyLoaded = false
 	a.historyGen++
-	return nil
-
 }
 
 // SetSession switches the agent to a different session, resetting in-memory state.
@@ -1542,9 +1552,9 @@ func (a *Agent) Chat(ctx context.Context, userMsg string, images []string, event
 			}
 			a.histMu.Lock()
 			a.toolSeq++
-			// The browser keeps earlier tool blocks when the user switches models.
-			// That switch creates a fresh Agent (and resets toolSeq), so a sequence-
-			// only ID would update an old block and leave the new one "Running…".
+			// A recreated agent starts a fresh sequence while earlier tool blocks
+			// may still be visible. A sequence-only ID could update an old block
+			// and leave the new one "Running…".
 			// The turn ID (saved user-message ID, or a local fallback) is
 			// different for each turn and already available here.
 			toolID := fmt.Sprintf("tool_%s_%d", taskID, a.toolSeq)

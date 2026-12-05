@@ -25,6 +25,7 @@ type Client struct {
 
 	voice           bool
 	historyStale    bool
+	historyReset    bool
 	pendingSecretID string
 	approvals       map[string]chan bool
 
@@ -642,13 +643,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if !voiceCall && msg.RequestID != "" && s.chatRequestStatus(client, msg.RequestID, chatRequestDigest(msg)) {
 				continue
 			}
-			client.mu.Lock()
-			stale := client.historyStale
-			client.historyStale = false
-			client.mu.Unlock()
-			if stale {
-				client.ag.ReloadStoredHistory()
-			}
+			client.refreshHistory()
 			if !voiceCall && s.runActive(client) {
 				client.rejectChat(msg.RequestID, "This conversation already has a running task. Stop it before starting another.")
 				continue
@@ -866,15 +861,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 
 		case "reset_chat":
-			if !voiceCall {
-				s.cancelRun(client)
-			}
-			client.cancelActive()
-			if err := client.ag.ResetHistory(); err != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			err := s.resetConversation(ctx, client)
+			cancel()
+			if err != nil {
 				client.sendJSON(map[string]interface{}{"type": "error", "content": err.Error()})
 				continue
 			}
-			client.sendJSON(map[string]interface{}{"type": "chat_reset"})
 
 		case "secret_response":
 			client.mu.Lock()
@@ -937,50 +930,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			model = msg.Model
-			var curPersonality string
-			s.mu.RLock()
-			curMS := s.memStore
-			s.mu.RUnlock()
-			if curMS != nil {
-				if p, ok, err := curMS.GetConfig(context.Background(), memory.KeyPersonality+"_"+client.sessionID); err == nil && ok {
-					curPersonality = p
-				}
-			}
 			// Route the picked model to the backend that serves it (vLLM or Ollama).
 			chatBE := ai.chatBackendFor(model)
 			executor.SetLLM(chatBE, model)
-			client.ag = agent.New(chatBE, executor, model, curMS, curPersonality)
-			client.ag.SetChatBlind(!ai.cfg.ChatVision)
-			client.wireApproval(client.ag)
-			client.ag.SetSession(client.sessionID, curPersonality)
-			if ragContextFn != nil {
-				client.ag.SetRAGContextFn(ragContextFn)
-			}
-			client.ag.SetSkillsContextFn(executor.SkillsIndex)
-			client.ag.SetServicesContextFn(s.servicesContext)
-			client.ag.SetViewContextFn(func() string {
-				client.mu.Lock()
-				defer client.mu.Unlock()
-				return client.viewContext
-			})
-			if client.sessionID == assistantSession {
-				client.ag.SetGlobalContextFn(s.workspacesOverview)
-			}
-			client.ag.SetMCPContextFn(func() string {
-				servers, err := executor.MCPServers(context.Background())
-				if err != nil || len(servers) == 0 {
-					return ""
-				}
-				var sb strings.Builder
-				sb.WriteString("## MCP Servers\n\nYou have access to external tools via MCP servers. Use mcp action=list to see current configuration.\n\n")
-				for _, srv := range servers {
-					if !srv.Enabled || len(srv.Tools) == 0 {
-						continue
-					}
-					fmt.Fprintf(&sb, "- **%s** (%d tools)\n", srv.Name, len(srv.Tools))
-				}
-				return sb.String()
-			})
+			client.ag.SetBackend(chatBE, model)
 			client.sendJSON(map[string]interface{}{"type": "model_set", "model": model})
 		}
 	}

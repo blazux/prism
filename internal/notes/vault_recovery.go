@@ -98,8 +98,23 @@ func loadVaultIndex(root *os.Root) (*vaultIndex, error) {
 	return &idx, nil
 }
 func rootAtomicWrite(root *os.Root, name string, data []byte, exclusive bool) error {
+	return rootAtomicWriteMode(root, name, data, exclusive, nil)
+}
+
+// Replacements keep the destination's permissions. Renames can supply the
+// original note's permissions even though the destination does not exist yet.
+// New files without an explicit mode retain the normal umask behavior.
+func rootAtomicWriteMode(root *os.Root, name string, data []byte, exclusive bool, mode *fs.FileMode) error {
 	if err := vaultNoSymlinks(root, name); err != nil {
 		return err
+	}
+	if mode == nil {
+		if info, err := root.Stat(name); err == nil {
+			permissions := info.Mode().Perm()
+			mode = &permissions
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	tmp := path.Join(path.Dir(name), ".prism-"+token()+".tmp")
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
@@ -107,6 +122,12 @@ func rootAtomicWrite(root *os.Root, name string, data []byte, exclusive bool) er
 		return err
 	}
 	defer root.Remove(tmp)
+	if mode != nil {
+		if err := f.Chmod(mode.Perm()); err != nil {
+			f.Close()
+			return err
+		}
+	}
 	if _, err = f.Write(data); err != nil {
 		f.Close()
 		return err
@@ -386,7 +407,8 @@ func (p *VaultProvider) saveWithRecovery(ctx context.Context, id, title, body, t
 	if err := snapshotVault(root, idx, e, raw, info.ModTime()); err != nil {
 		return "", err
 	}
-	if err := rootAtomicWrite(root, target, []byte(body), target != actual); err != nil {
+	mode := info.Mode().Perm()
+	if err := rootAtomicWriteMode(root, target, []byte(body), target != actual, &mode); err != nil {
 		return "", err
 	}
 	if target != actual {
@@ -672,6 +694,7 @@ func (p *VaultProvider) Restore(ctx context.Context, id, version string) (string
 			return "", err
 		}
 	}
+	var mode *fs.FileMode
 	if !deleted {
 		raw, err := root.ReadFile(current)
 		if err != nil {
@@ -681,6 +704,8 @@ func (p *VaultProvider) Restore(ctx context.Context, id, version string) (string
 		if err != nil {
 			return "", err
 		}
+		permissions := info.Mode().Perm()
+		mode = &permissions
 		if err := snapshotVault(root, idx, e, raw, info.ModTime()); err != nil {
 			return "", err
 		}
@@ -689,7 +714,7 @@ func (p *VaultProvider) Restore(ctx context.Context, id, version string) (string
 	if err := root.MkdirAll(path.Dir(target), 0755); err != nil {
 		return "", err
 	}
-	if err := rootAtomicWrite(root, target, []byte(v.Body), deleted || target != current); err != nil {
+	if err := rootAtomicWriteMode(root, target, []byte(v.Body), deleted || target != current, mode); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return "", ErrRecoveryConflict
 		}

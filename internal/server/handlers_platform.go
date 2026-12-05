@@ -42,15 +42,6 @@ func (s *Server) platformList(ctx context.Context, key string) []string {
 	return out
 }
 
-// platformDisabledApps returns the disabled-app set (empty = everything enabled).
-func (s *Server) platformDisabledApps(ctx context.Context) map[string]bool {
-	set := map[string]bool{}
-	for _, a := range s.platformList(ctx, keyDisabledApps) {
-		set[a] = true
-	}
-	return set
-}
-
 // platformAllowedModels returns the global model allow-list. unrestricted is true
 // when no list is configured (all models available).
 func (s *Server) platformAllowedModels(ctx context.Context) (set map[string]bool, unrestricted bool) {

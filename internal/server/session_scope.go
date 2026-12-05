@@ -94,12 +94,16 @@ func (s *Server) sessionFor(r *http.Request, clientID string) (string, bool) {
 		}
 		return "", false
 	}
+	return sessionIDForUser(currentUser(r), clientID)
+}
 
+// sessionIDForUser is shared by HTTP entry points and server-owned tools.
+// A stored canonical ID must keep its uniqueness suffix on every channel.
+func sessionIDForUser(u *memory.User, clientID string) (string, bool) {
 	// Storage IDs already include the owner prefix (and may include a
 	// uniqueness suffix). Re-sanitizing with the 32-byte name limit would
 	// truncate them when the browser returns via the workspace list.
 	if len(clientID) <= 128 && canonicalSessionRe.MatchString(clientID) {
-		u := currentUser(r)
 		if u == nil || u.ID == 0 {
 			return clientID, true
 		}
@@ -111,7 +115,6 @@ func (s *Server) sessionFor(r *http.Request, clientID string) (string, bool) {
 	if id == "" {
 		id = "default"
 	}
-	u := currentUser(r)
 	if u == nil || u.ID == 0 {
 		return id, true // legacy / internal service identity: no namespacing
 	}
