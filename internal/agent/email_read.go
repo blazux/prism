@@ -18,6 +18,8 @@ type emailReadPage struct {
 // multibyte text. Continuation offsets count Unicode characters, never bytes.
 func emailReadResult(msg email.Message, offset int) (string, error) {
 	text := []rune(msg.ReadableBody())
+	// The HTML alternative belongs to the mail UI, not the paginated model context.
+	msg.HTMLBody, msg.BodyIsHTML = "", false
 	if offset < 0 || offset > len(text) {
 		return "", fmt.Errorf("read offset must be between 0 and %d; use next_offset from the previous result", len(text))
 	}

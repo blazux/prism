@@ -65,3 +65,21 @@ func TestEmailReadConvertsBeforePaging(t *testing.T) {
 		}
 	}
 }
+
+func TestEmailReadDoesNotDuplicateHTMLAlternativeInAgentContext(t *testing.T) {
+	msg := email.Message{Body: strings.Repeat("Réunion 🙂\n", 1200), HTMLBody: "<table>" + strings.Repeat("RAW_HTML_MARKER", 10000) + "</table>"}
+	result, err := emailReadResult(msg, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(result, "htmlBody") || strings.Contains(result, "RAW_HTML_MARKER") || strings.Contains(result, "bodyIsHTML") {
+		t.Fatal("raw HTML leaked into paginated agent result")
+	}
+	var page emailReadPage
+	if err = json.Unmarshal([]byte(result), &page); err != nil {
+		t.Fatal(err)
+	}
+	if !page.Truncated || page.NextOffset == nil || page.TotalChars != len([]rune(msg.Body)) || !strings.HasPrefix(msg.Body, page.Body) {
+		t.Fatal("text pagination changed")
+	}
+}

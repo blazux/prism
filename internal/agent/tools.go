@@ -487,7 +487,7 @@ var ToolDefinitions = []ollama.Tool{
 				"cc":          {Type: "string", Description: "Email copy recipients; comma-separated. Empty clears them."},
 				"bcc":         {Type: "string", Description: "Email blind-copy recipients; comma-separated. Empty clears them."},
 				"subject":     {Type: "string", Description: "Email subject."},
-				"body":        {Type: "string", Description: "Replacement body. Read all pages first. Keep the quoted original in email replies unless asked otherwise. Empty string clears it."},
+				"body":        {Type: "string", Description: "Replacement editable body. Read all pages first. Mail preserves its separate original-message quote automatically. Empty string clears the editable body."},
 				"priority":    {Type: "string", Description: "Task priority.", Enum: []string{"low", "normal", "high"}},
 				"due":         {Type: "string", Description: "Task due date/time, ISO format in editor timezone unless offset supplied. Empty clears it; new task form uses date only."},
 				"start":       {Type: "string", Description: "Event start, ISO date/time or YYYY-MM-DD for all-day. Changing start alone preserves duration. Times without offset use editor timezone."},

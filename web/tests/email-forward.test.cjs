@@ -3,6 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const html=fs.readFileSync(path.join(__dirname,'../apps/email.html'),'utf8');
 const drafts=fs.readFileSync(path.join(__dirname,'../apps/email-drafts.js'),'utf8');
+const quote=fs.readFileSync(path.join(__dirname,'../apps/email-quote.js'),'utf8');
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function fn(name){const start=html.search(new RegExp('(?:async )?function '+name+'\\('));assert(start>=0,name);return html.slice(start,html.indexOf('\n}',start)+2);}
 function fixture(fetchAttachment=async()=>new Response('original')){
@@ -25,13 +26,13 @@ function fixture(fetchAttachment=async()=>new Response('original')){
   signatureText:()=>'',reSubject:subject=>'Re: '+subject,emailPlain:()=>'',assist:async()=> 'Suggested answer',
  });
  vm.runInContext("let composeGeneration=0,composeAtts=[],composeSnapshot='',folder='Projects & receipts',mailAccount='account-A',replyFolder='',replyUid=0,sendingMail=false,cfg={user:'me@example.test'},current={uid:17,from:'No reply <noreply@example.test>',replyTo:'help@example.test',to:'me@example.test, teammate@example.test',cc:'help@example.test, team@example.test',subject:'Résumé',body:'Original avec accents',date:'2026-11-26T10:00:00Z',attachments:[]};",context);
- vm.runInContext(drafts,context);
- vm.runInContext(['replyAddress','quotedReply','reply','replyAll','aiReply','forward','openCompose','closeCompose','doSend'].map(fn).join('\n'),context);
+ context.renderComposeQuote=()=>{};vm.runInContext(quote,context);vm.runInContext(drafts,context);
+ vm.runInContext(['replyAddress','composeReplyBody','reply','replyAll','aiReply','forward','openCompose','closeCompose','doSend'].map(fn).join('\n'),context);
  return {fields,writes,requests,classes,run:source=>vm.runInContext(source,context)};
 }
 
 test('reply, reply all and AI draft honor Reply-To while retaining the original author in quoted text',async()=>{
- const f=fixture();f.run('reply()');assert.equal(f.fields['c-to'].value,'help@example.test');assert.match(f.fields['c-body'].value,/noreply@example.test/);
+ const f=fixture();f.run('reply()');assert.equal(f.fields['c-to'].value,'help@example.test');assert.equal(f.fields['c-body'].value,'');assert.match(f.run('composeQuoteText'),/noreply@example.test/);
  await f.run('closeCompose(true)');f.run('replyAll()');assert.equal(f.fields['c-to'].value,'help@example.test, teammate@example.test');assert.equal(f.fields['c-cc'].value,'team@example.test');
  await f.run('closeCompose(true)');await f.run('aiReply()');assert.equal(f.fields['c-to'].value,'help@example.test');assert.match(f.fields['c-body'].value,/Suggested answer/);
  assert.equal(f.requests.length,0);

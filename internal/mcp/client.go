@@ -133,8 +133,15 @@ func (c *Client) call(ctx context.Context, method string, params interface{}) (j
 	}
 
 	var r rpcResp
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+	bounded := &io.LimitedReader{R: resp.Body, N: maxMCPResponseBytes + 1}
+	if err := json.NewDecoder(bounded).Decode(&r); err != nil {
+		if bounded.N == 0 {
+			return nil, fmt.Errorf("MCP response exceeds the 32 MiB limit")
+		}
 		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	if bounded.N == 0 {
+		return nil, fmt.Errorf("MCP response exceeds the 32 MiB limit")
 	}
 	if r.Error != nil {
 		return nil, fmt.Errorf("RPC error %d: %s", r.Error.Code, r.Error.Message)
@@ -167,11 +174,15 @@ func (c *Client) notify(ctx context.Context, method string, params interface{}) 
 }
 
 func readSSEResult(r io.Reader, id int64) (json.RawMessage, error) {
-	scanner := bufio.NewScanner(r)
+	bounded := &io.LimitedReader{R: r, N: maxMCPResponseBytes + 1}
+	scanner := bufio.NewScanner(bounded)
 	// A JSON-RPC response arrives as a single "data:" line; a tool result larger
 	// than bufio's 64 KiB default (e.g. a ticket with attachments) must still fit.
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), maxMCPResponseBytes+1)
 	for scanner.Scan() {
+		if bounded.N == 0 {
+			return nil, fmt.Errorf("MCP response exceeds the 32 MiB limit")
+		}
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data:") {
 			continue
@@ -193,6 +204,9 @@ func readSSEResult(r io.Reader, id int64) (json.RawMessage, error) {
 		return resp.Result, nil
 	}
 	if err := scanner.Err(); err != nil {
+		if bounded.N == 0 {
+			return nil, fmt.Errorf("MCP response exceeds the 32 MiB limit")
+		}
 		return nil, fmt.Errorf("SSE read: %w", err)
 	}
 	return nil, fmt.Errorf("SSE stream ended without matching response for id %d", id)
@@ -379,6 +393,12 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 
 // CallTool invokes a named tool and returns the concatenated text output.
 func (c *Client) CallTool(ctx context.Context, name string, arguments json.RawMessage) (string, error) {
+	result, err := c.CallToolResult(ctx, name, arguments)
+	return legacyToolText(result, err)
+}
+
+// CallToolResult preserves image blocks separately from model-readable text.
+func (c *Client) CallToolResult(ctx context.Context, name string, arguments json.RawMessage) (ToolResult, error) {
 	if len(arguments) == 0 {
 		arguments = []byte("{}")
 	}
@@ -387,28 +407,7 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments json.RawMe
 		"arguments": arguments,
 	})
 	if err != nil {
-		return "", err
+		return ToolResult{}, err
 	}
-
-	var resp struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
-	}
-	if json.Unmarshal(result, &resp) != nil {
-		return string(result), nil
-	}
-	var sb strings.Builder
-	for _, item := range resp.Content {
-		if item.Type == "text" {
-			sb.WriteString(item.Text)
-		}
-	}
-	out := sb.String()
-	if resp.IsError {
-		return "", fmt.Errorf("MCP tool %q failed: %s", name, out)
-	}
-	return out, nil
+	return decodeToolResult(name, result)
 }

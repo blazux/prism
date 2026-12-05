@@ -1,9 +1,11 @@
 // Persistent, account-scoped drafts. Saves are serialized; a stale response may
 // acknowledge its own snapshot, but never replace newer text in the composer.
 let draftState = null, draftSaveTimer = null, savedDrafts = [], draftListGeneration = 0;
+const draftListDeletions = new Set(), draftDeleteGenerations = new Map();
 const draftFields = ['to', 'cc', 'bcc', 'subject', 'body'];
 const draftAttachmentLimit = 20 * 1024 * 1024;
 let forwardState = null;
+let composeQuoteText = '', composeQuoteHTML = '';
 
 function forwardAttachmentsBlocked() {
   return !!(forwardState && forwardState.generation===composeGeneration && !forwardState.complete);
@@ -95,7 +97,7 @@ function draftValues() {
   return Object.fromEntries(draftFields.map(key => [key, document.getElementById('c-' + key).value]));
 }
 function draftSnapshot() {
-  return JSON.stringify({...draftValues(), uid:replyUid, folder:replyFolder,
+  return JSON.stringify({...draftValues(), quote_text:composeQuoteText, quote_html:composeQuoteHTML, uid:replyUid, folder:replyFolder,
     attachments:composeAtts.map(f => [f.name,f.size,f.lastModified])});
 }
 function draftIsOpen() { return document.getElementById('overlay').classList.contains('open'); }
@@ -116,7 +118,7 @@ function resetDraftState(saved) {
 }
 function draftHasContent() {
   const v=draftValues(),sig=cfg?.signature?.trim();
-  return !!(v.to.trim()||v.cc.trim()||v.bcc.trim()||v.subject.trim()||composeAtts.length||
+  return !!(v.to.trim()||v.cc.trim()||v.bcc.trim()||v.subject.trim()||composeAtts.length||composeQuoteText||composeQuoteHTML||
     (v.body.trim() && v.body.trim()!==('-- \n'+(sig||'')).trim()));
 }
 function scheduleDraftSave(attachmentsChanged=false) {
@@ -151,7 +153,7 @@ async function flushDraft(options={}) {
   const snapshot=draftSnapshot();
   if(snapshot===state.saved)return state;
   const values=draftValues(),attachmentVersion=state.attachmentsVersion;
-  const payload={...values,id:state.id,revision:state.revision,client_id:state.clientID,uid:replyUid,folder:replyFolder};
+  const payload={...values,quote_text:composeQuoteText,quote_html:composeQuoteHTML,id:state.id,revision:state.revision,client_id:state.clientID,uid:replyUid,folder:replyFolder};
   if(state.account)payload.account=state.account;
   const files=composeAtts.slice();
   state.pending=(async()=>{
@@ -171,8 +173,15 @@ async function flushDraft(options={}) {
     if(draftFields.some(key=>(saved[key]||'')!==payload[key])){
       const error=Error('The saved draft has newer edits. Your local text is still here.');error.status=409;throw error;
     }
-    state.id=saved.id;state.revision=saved.revision;state.saved=snapshot;state.savedAttachmentsVersion=attachmentVersion;
-    setDraftStatus(draftSnapshot()===snapshot?'Saved in Prism':'Unsaved changes');
+    const canonicalText=saved.quote_text||'',canonicalHTML=saved.quote_html||'';
+    const canonicalSnapshot=JSON.stringify({...JSON.parse(snapshot),quote_text:canonicalText,quote_html:canonicalHTML});
+    if(composeQuoteText===payload.quote_text&&composeQuoteHTML===payload.quote_html){
+      const changed=composeQuoteText!==canonicalText||composeQuoteHTML!==canonicalHTML;
+      composeQuoteText=canonicalText;composeQuoteHTML=canonicalHTML;
+      if(changed&&typeof renderComposeQuote==='function')renderComposeQuote();
+    }
+    state.id=saved.id;state.revision=saved.revision;state.saved=canonicalSnapshot;state.savedAttachmentsVersion=attachmentVersion;
+    setDraftStatus(draftSnapshot()===canonicalSnapshot?'Saved in Prism':'Unsaved changes');
     loadSavedDrafts().catch(()=>{});
   })().catch(error=>{
     if(draftState===state){
@@ -190,6 +199,7 @@ function setComposerDisabled(disabled) {
   document.getElementById('c-file').disabled=disabled;
   document.getElementById('send-mail').disabled=disabled||forwardAttachmentsBlocked();
   document.getElementById('discard-draft').disabled=disabled;
+  const remove=document.getElementById('remove-quote');if(remove)remove.disabled=disabled;
   document.querySelectorAll('#c-atts .att-x').forEach(b=>b.disabled=disabled);
 }
 async function loadSavedDrafts() {
@@ -204,15 +214,64 @@ async function loadSavedDrafts() {
     throw error;
   }
 }
+function draftListDeleteReason(draft) {
+  if(draft.status==='sending')return 'Send not confirmed. Check Sent before deleting this draft.';
+  if(draftIsOpen()&&draftState&&(
+    draftState.id&&String(draftState.id)===String(draft.id)||
+    draft.client_id&&draftState.clientID===draft.client_id
+  ))return 'Close this draft before deleting it from this list.';
+  return '';
+}
+async function deleteSavedDraftFromList(draft, view) {
+  const {row,list,status,button,dialog,close}=view,id=String(draft.id);
+  let focusTarget=button;
+  const showError=message=>{status.textContent=message;status.hidden=false;};
+  const reason=draftListDeleteReason(draft);
+  if(reason){showError(reason);return;}
+  if(draftListDeletions.has(id))return;
+  draftListDeletions.add(id);button.disabled=true;
+  try{
+    if(!await PrismModal.confirm('Delete this draft and its attachments from Prism?',{danger:true,okLabel:'Delete draft'}))return;
+    // The composer may have changed while the confirmation was open. Its own
+    // discard action coordinates with autosave; the list never closes it.
+    const changedReason=draftListDeleteReason(draft);
+    if(changedReason){showError(changedReason);return;}
+    draftDeleteGenerations.set(id,(draftDeleteGenerations.get(id)||0)+1);
+    status.textContent='';status.hidden=true;button.textContent='Deleting…';
+    await PrismAPI.api('/api/email/drafts?id='+encodeURIComponent(id)+'&revision='+encodeURIComponent(draft.revision),{method:'DELETE'});
+    // Invalidate any summaries fetched before the deletion completed.
+    draftListGeneration++;
+    savedDrafts=savedDrafts.filter(saved=>String(saved.id)!==id);
+    const count=document.getElementById('draft-count');if(count)count.textContent=savedDrafts.length||'';
+    const rows=[...list.querySelectorAll('.saved-draft-row')],index=rows.indexOf(row);
+    focusTarget=rows[index+1]?.querySelector('.saved-draft')||rows[index-1]?.querySelector('.saved-draft')||close;
+    row.remove();
+    if(!list.children.length){const empty=document.createElement('p');empty.textContent='No saved drafts.';list.append(empty);}
+  }catch(error){
+    const message=error.status===409?'Draft not deleted — this draft changed or is being sent. Reopen Prism drafts to load its latest version.':'Draft not deleted — '+error.message;
+    showError(message);
+    if(!dialog.open)PrismAPI.toast(message);
+  }finally{
+    draftListDeletions.delete(id);button.textContent='Delete draft';
+    button.disabled=!!draftListDeleteReason(draft);
+    if(dialog.open)(focusTarget.disabled?row.querySelector('.saved-draft'):focusTarget)?.focus();
+  }
+}
 async function showSavedDrafts() {
   try{await loadSavedDrafts();}catch(error){PrismAPI.toast('Could not load drafts: '+error.message);return;}
   toggleFolders(false);
   const dialog=document.createElement('dialog');dialog.className='mail-dialog saved-drafts';
-  dialog.innerHTML='<h3>Prism drafts</h3><p>Saved on this Prism server, separately from your mailbox’s Drafts folder.</p><div class="saved-draft-list"></div><div class="dialog-footer"><button class="btn" autofocus>Close</button></div>';
-  const list=dialog.querySelector('.saved-draft-list');
+  const heading=document.createElement('h3');heading.textContent='Prism drafts';
+  const description=document.createElement('p');description.textContent='Saved on this Prism server, separately from your mailbox’s Drafts folder.';
+  const status=document.createElement('p');status.className='saved-drafts-status';status.setAttribute('role','alert');status.hidden=true;
+  const list=document.createElement('div');list.className='saved-draft-list';
+  const footer=document.createElement('div');footer.className='dialog-footer';
+  const close=document.createElement('button');close.type='button';close.className='btn';close.textContent='Close';close.autofocus=true;close.onclick=()=>dialog.close();footer.append(close);
+  dialog.append(heading,description,status,list,footer);
   if(!savedDrafts.length){const empty=document.createElement('p');empty.textContent='No saved drafts.';list.append(empty);}
   for(const draft of savedDrafts){
-    const button=document.createElement('button');button.className='saved-draft';
+    const row=document.createElement('div');row.className='saved-draft-row';
+    const button=document.createElement('button');button.type='button';button.className='saved-draft';
     const title=document.createElement('strong');title.textContent=draft.subject||'(no subject)';
     const recipients=document.createElement('span');recipients.textContent=draft.to||draft.cc||draft.bcc||'No recipient yet';
     const meta=document.createElement('small');meta.textContent=new Date(draft.updatedAt).toLocaleString()+
@@ -220,22 +279,33 @@ async function showSavedDrafts() {
     button.append(title,recipients,meta);button.onclick=async()=>{
       if(draftIsOpen()&&!await closeCompose())return;
       try{await openSavedDraft(draft.id);dialog.close();}catch(error){PrismAPI.toast('Could not open draft: '+error.message);}
-    };list.append(button);
+    };
+    const remove=document.createElement('button');remove.type='button';remove.className='btn saved-draft-delete';remove.textContent='Delete draft';
+    const reason=draftListDeleteReason(draft);
+    if(reason){
+      remove.disabled=true;remove.title=reason;
+      const explanation=document.createElement('small');explanation.className='saved-draft-reason';explanation.id='draft-delete-reason-'+draft.id;explanation.textContent=reason;
+      remove.setAttribute('aria-describedby',explanation.id);row.append(button,remove,explanation);
+    }else row.append(button,remove);
+    remove.onclick=()=>deleteSavedDraftFromList(draft,{row,list,status,button:remove,dialog,close});
+    list.append(row);
   }
-  dialog.querySelector('.dialog-footer button').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
 }
 async function openSavedDraft(id) {
+  const key=String(id),deletionGeneration=draftDeleteGenerations.get(key)||0;
+  if(draftListDeletions.has(key))throw Error('This draft is being deleted.');
   if(draftIsOpen())throw Error('Close the current draft first.');
   const generation=composeGeneration;
   const {draft,mailboxChanged}=await PrismAPI.api('/api/email/drafts?id='+encodeURIComponent(id));
+  if(draftListDeletions.has(key)||(draftDeleteGenerations.get(key)||0)!==deletionGeneration)throw Error('This draft changed while it was loading. Reopen the saved draft list.');
   if(generation!==composeGeneration||draftIsOpen())throw Error('Another draft was opened while this one loaded.');
   const files=(draft.attachments||[]).map(a=>{
     const bytes=Uint8Array.from(atob(a.data||''),c=>c.charCodeAt(0));
     return new File([bytes],a.filename,{type:a.content_type||'application/octet-stream'});
   });
   replyUid=draft.uid||0;
-  openCompose('Saved draft',draft.to,draft.subject,draft.body,draft.folder||'INBOX',draft.cc,draft.bcc,true);
+  openCompose('Saved draft',draft.to,draft.subject,draft.body,draft.folder||'INBOX',draft.cc,draft.bcc,true,{text:draft.quote_text||'',html:draft.quote_html||''});
   composeAtts=files;renderComposeAtts();resetDraftState(draft);
   if(mailboxChanged){
     draftState.blocked=true;draftState.mailboxChanged=true;

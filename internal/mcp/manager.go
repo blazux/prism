@@ -18,16 +18,18 @@ import (
 
 var ErrServerNotFound = errors.New("MCP server not found")
 var ErrServerChanged = errors.New("MCP server configuration changed during refresh; try again")
+var ErrConversationDenied = errors.New("MCP tool is not available in this conversation")
 
 // ServerConfig is the full view of a configured MCP server including its cached tools.
 type ServerConfig struct {
-	ID         string `json:"id"`
-	SessionID  string `json:"sessionId"`
-	Name       string `json:"name"`
-	URL        string `json:"url"`
-	AuthSecret string `json:"authSecret"`
-	Enabled    bool   `json:"enabled"`
-	Tools      []Tool `json:"tools"`
+	ID              string   `json:"id"`
+	SessionID       string   `json:"sessionId"`
+	Name            string   `json:"name"`
+	URL             string   `json:"url"`
+	AuthSecret      string   `json:"authSecret"`
+	Enabled         bool     `json:"enabled"`
+	Tools           []Tool   `json:"tools"`
+	AllowedSessions []string `json:"allowedSessions"`
 }
 
 // Manager manages per-session MCP server configurations backed by the DB.
@@ -67,6 +69,12 @@ func (m *Manager) getStore() *memory.Store {
 
 // Connect tests the server, fetches its tools, and persists the config.
 func (m *Manager) Connect(ctx context.Context, sessionID, name, url, authSecret string) ([]Tool, error) {
+	return m.ConnectForSessions(ctx, sessionID, name, url, authSecret, nil)
+}
+
+// ConnectForSessions registers the tools with an optional conversation allowlist.
+// It does not change the installation/group ownership of the connection.
+func (m *Manager) ConnectForSessions(ctx context.Context, sessionID, name, url, authSecret string, allowedSessions []string) ([]Tool, error) {
 	ms := m.getStore()
 	if ms == nil {
 		return nil, fmt.Errorf("database not available (Postgres required)")
@@ -93,7 +101,7 @@ func (m *Manager) Connect(ctx context.Context, sessionID, name, url, authSecret 
 	id := slugify(name)
 	m.clientsMu.Lock()
 	defer m.clientsMu.Unlock()
-	if err := ms.MCPUpsertServer(ctx, sessionID, id, name, url, authSecret, true, toolsJSON); err != nil {
+	if err := ms.MCPUpsertServerForSessions(ctx, sessionID, id, name, url, authSecret, true, toolsJSON, allowedSessions); err != nil {
 		return nil, fmt.Errorf("save server: %w", err)
 	}
 
@@ -196,12 +204,13 @@ func (m *Manager) List(ctx context.Context, sessionID string) ([]ServerConfig, e
 	servers := make([]ServerConfig, 0, len(rows))
 	for _, row := range rows {
 		srv := ServerConfig{
-			ID:         row.ID,
-			SessionID:  row.SessionID,
-			Name:       row.Name,
-			URL:        row.URL,
-			AuthSecret: row.AuthSecret,
-			Enabled:    row.Enabled,
+			ID:              row.ID,
+			SessionID:       row.SessionID,
+			Name:            row.Name,
+			URL:             row.URL,
+			AuthSecret:      row.AuthSecret,
+			Enabled:         row.Enabled,
+			AllowedSessions: row.AllowedSessions,
 		}
 		if len(row.ToolsJSON) > 0 {
 			_ = json.Unmarshal(row.ToolsJSON, &srv.Tools)
@@ -211,9 +220,39 @@ func (m *Manager) List(ctx context.Context, sessionID string) ([]ServerConfig, e
 	return servers, nil
 }
 
+// ListForSession is the tool-visible view of an installation/group registry.
+// Nil restrictions retain ordinary MCP behavior; an empty allowlist denies all.
+func (m *Manager) ListForSession(ctx context.Context, scope, conversation string) ([]ServerConfig, error) {
+	servers, err := m.List(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	visible := make([]ServerConfig, 0, len(servers))
+	for _, server := range servers {
+		if server.allowsConversation(conversation) {
+			visible = append(visible, server)
+		}
+	}
+	return visible, nil
+}
+
+func (s ServerConfig) allowsConversation(conversation string) bool {
+	if s.AllowedSessions == nil {
+		return true
+	}
+	if conversation != "" {
+		for _, allowed := range s.AllowedSessions {
+			if allowed == conversation {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ToOllamaTools returns all tools from enabled servers in Ollama format.
 // Uses a short background context; safe to call from callOllama.
-func (m *Manager) ToOllamaTools(sessionID string) []ollama.Tool {
+func (m *Manager) ToOllamaTools(sessionID, conversation string) []ollama.Tool {
 	ms := m.getStore()
 	if ms == nil {
 		return nil
@@ -221,7 +260,7 @@ func (m *Manager) ToOllamaTools(sessionID string) []ollama.Tool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	servers, err := m.List(ctx, sessionID)
+	servers, err := m.ListForSession(ctx, sessionID, conversation)
 	if err != nil || len(servers) == 0 {
 		return nil
 	}
@@ -251,14 +290,14 @@ func toOllamaTools(servers []ServerConfig) []ollama.Tool {
 }
 
 // HasTool returns true if the given tool name is provided by any enabled MCP server.
-func (m *Manager) HasTool(sessionID, toolName string) bool {
+func (m *Manager) HasTool(sessionID, toolName, conversation string) bool {
 	ms := m.getStore()
 	if ms == nil {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	servers, err := m.List(ctx, sessionID)
+	servers, err := m.ListForSession(ctx, sessionID, conversation)
 	if err != nil {
 		return false
 	}
@@ -276,15 +315,22 @@ func (m *Manager) HasTool(sessionID, toolName string) bool {
 }
 
 // CallTool routes a tool call to the correct enabled MCP server.
-func (m *Manager) CallTool(ctx context.Context, sessionID, toolName string, args json.RawMessage) (string, error) {
+func (m *Manager) CallTool(ctx context.Context, sessionID, toolName string, args json.RawMessage, conversation string) (string, error) {
+	result, err := m.CallToolResult(ctx, sessionID, toolName, args, conversation)
+	return legacyToolText(result, err)
+}
+
+// CallToolResult uses the same authorization and routing for text and images.
+func (m *Manager) CallToolResult(ctx context.Context, sessionID, toolName string, args json.RawMessage, conversation string) (ToolResult, error) {
 	ms := m.getStore()
 	if ms == nil {
-		return "", fmt.Errorf("database not available")
+		return ToolResult{}, fmt.Errorf("database not available")
 	}
 	servers, err := m.List(ctx, sessionID)
 	if err != nil {
-		return "", err
+		return ToolResult{}, err
 	}
+	denied := false
 	for _, srv := range servers {
 		if !srv.Enabled {
 			continue
@@ -293,16 +339,20 @@ func (m *Manager) CallTool(ctx context.Context, sessionID, toolName string, args
 			if t.Name != toolName {
 				continue
 			}
+			if !srv.allowsConversation(conversation) {
+				denied = true
+				continue
+			}
 			authHeader, err := m.bearerFor(ctx, sessionID, srv.AuthSecret)
 			if err != nil {
-				return "", fmt.Errorf("auth for MCP server %q: %w", srv.Name, err)
+				return ToolResult{}, fmt.Errorf("auth for MCP server %q: %w", srv.Name, err)
 			}
 			client, err := m.getOrInitClient(ctx, sessionID, srv.ID, srv.URL, authHeader)
 			if err != nil {
-				return "", fmt.Errorf("connect to MCP server %q: %w", srv.Name, err)
+				return ToolResult{}, fmt.Errorf("connect to MCP server %q: %w", srv.Name, err)
 			}
 			client.setAuth(authHeader) // a cached client may hold a now-refreshed token
-			out, callErr := client.CallTool(ctx, toolName, args)
+			out, callErr := client.CallToolResult(ctx, toolName, args)
 			if isStaleSession(callErr) {
 				// Streamable HTTP: a 404 on a session we hold means the server
 				// no longer knows our Mcp-Session-Id (it restarted or expired
@@ -311,14 +361,17 @@ func (m *Manager) CallTool(ctx context.Context, sessionID, toolName string, args
 				m.dropClient(sessionID, srv.ID)
 				client, err = m.getOrInitClient(ctx, sessionID, srv.ID, srv.URL, authHeader)
 				if err != nil {
-					return "", fmt.Errorf("reconnect to MCP server %q: %w", srv.Name, err)
+					return ToolResult{}, fmt.Errorf("reconnect to MCP server %q: %w", srv.Name, err)
 				}
-				return client.CallTool(ctx, toolName, args)
+				return client.CallToolResult(ctx, toolName, args)
 			}
 			return out, callErr
 		}
 	}
-	return "", fmt.Errorf("unknown MCP tool: %s", toolName)
+	if denied {
+		return ToolResult{}, fmt.Errorf("%w: %s", ErrConversationDenied, toolName)
+	}
+	return ToolResult{}, fmt.Errorf("unknown MCP tool: %s", toolName)
 }
 
 // isStaleSession reports whether a tool-call error means the server no longer

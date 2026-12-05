@@ -35,7 +35,7 @@ func validateEmailDraft(d memory.EmailDraft) error {
 	if d.ID == 0 && !draftClientID.MatchString(d.ClientID) {
 		return fmt.Errorf("client_id must be a unique 16–100 character draft token")
 	}
-	if len(d.Body) > maxEmailText || len(d.Subject) > 8192 || len(d.To)+len(d.CC)+len(d.BCC) > 32768 || len(d.Folder) > 4096 {
+	if len(d.Body) > maxEmailText || len(d.QuoteText) > maxEmailText || len(d.QuoteHTML) > maxEmailText || len(d.Subject) > 8192 || len(d.To)+len(d.CC)+len(d.BCC) > 32768 || len(d.Folder) > 4096 {
 		return fmt.Errorf("draft text is too large")
 	}
 	if len(d.Attachments) > 50 {
@@ -153,6 +153,32 @@ func (s *Server) handleEmailDrafts(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 409, "The mailbox connection changed. Save this as a new draft to use the current mailbox.")
 				return
 			}
+			// Older clients only edit the answer. Omission must not discard the
+			// saved original; explicitly empty strings remove either variant.
+			if _, supplied := fields["quote_text"]; !supplied {
+				d.QuoteText = prior.QuoteText
+			}
+			if _, supplied := fields["quote_html"]; !supplied {
+				d.QuoteHTML = prior.QuoteHTML
+			}
+		}
+		for _, key := range []string{"quote_text", "quote_html"} {
+			if raw, supplied := fields[key]; supplied {
+				var value any
+				if json.Unmarshal(raw, &value) != nil {
+					writeErr(w, 400, "Invalid quoted message.")
+					return
+				}
+				if _, ok := value.(string); !ok {
+					writeErr(w, 400, "Quoted message fields must be strings.")
+					return
+				}
+			}
+		}
+		d.QuoteHTML = email.SanitizeQuoteHTML(d.QuoteHTML)
+		if err := validateEmailDraft(d); err != nil {
+			writeErr(w, 400, err.Error())
+			return
 		}
 		_, replaceAttachments := fields["attachments"]
 		saved, err := ms.SaveEmailDraft(r.Context(), d, replaceAttachments)

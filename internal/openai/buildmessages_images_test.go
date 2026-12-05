@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"testing"
 
@@ -84,5 +85,46 @@ func TestParallelToolImagesFlushAfterBatch(t *testing.T) {
 	}
 	if url := firstImageURL(t, out[3]); url != "data:image/jpeg;base64,IMGA" {
 		t.Fatalf("image url = %q", url)
+	}
+}
+
+func TestPNGImagesKeepTheirFormatAndPayloadInUserAndToolMessages(t *testing.T) {
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+V0AAAAASUVORK5CYII="
+	for _, role := range []string{"user", "tool"} {
+		t.Run(role, func(t *testing.T) {
+			in := []ollama.Message{{Role: role, Content: "Inspect the screenshot.", Images: []string{png}}}
+			if role == "tool" {
+				in = append([]ollama.Message{{Role: "assistant", ToolCalls: []ollama.ToolCall{toolCall("desktop_observe")}}}, in...)
+			}
+			out := buildMessages(in)
+			url := firstImageURL(t, out[len(out)-1])
+			if want := "data:image/png;base64," + png; url != want {
+				t.Fatalf("PNG image URL = %q, want %q", url, want)
+			}
+			if role == "tool" && (len(out) != 3 || out[1].Role != "tool" || out[2].Role != "user") {
+				t.Fatalf("tool-result image changed the tool batch shape: %+v", out)
+			}
+		})
+	}
+}
+
+func TestImageDataURLRecognizesFormatsWithoutChangingImageBytes(t *testing.T) {
+	for _, test := range []struct {
+		name, raw, mediaType string
+	}{
+		{"jpeg", "\xff\xd8\xff", "image/jpeg"},
+		{"gif", "GIF89a", "image/gif"},
+		{"webp", "RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp"},
+		{"unknown", "legacy opaque content", "image/jpeg"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			encoded := base64.StdEncoding.EncodeToString([]byte(test.raw))
+			if got, want := imageDataURL(encoded), "data:"+test.mediaType+";base64,"+encoded; got != want {
+				t.Fatalf("image URL = %q, want %q", got, want)
+			}
+		})
+	}
+	if got := imageDataURL("LEGACYB64"); got != "data:image/jpeg;base64,LEGACYB64" {
+		t.Fatalf("legacy fallback changed: %q", got)
 	}
 }

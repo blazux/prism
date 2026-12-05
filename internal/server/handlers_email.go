@@ -327,7 +327,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxEmailRequest)
-	var to, cc, bcc, subject, body string
+	var to, cc, bcc, subject, body, quoteText, quoteHTML string
 	var uid uint32
 	var atts []email.OutAttachment
 	var draftID, draftRevision int64
@@ -340,6 +340,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 			defer r.MultipartForm.RemoveAll()
 		}
 		to, cc, bcc, subject, body = r.FormValue("to"), r.FormValue("cc"), r.FormValue("bcc"), r.FormValue("subject"), r.FormValue("body")
+		quoteText, quoteHTML = r.FormValue("quote_text"), r.FormValue("quote_html")
 		if v, err := strconv.ParseUint(r.FormValue("uid"), 10, 32); err == nil {
 			uid = uint32(v)
 		}
@@ -365,8 +366,10 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			To, CC, BCC, Subject, Body string
 			UID                        uint32
-			DraftID                    int64 `json:"draft_id"`
-			DraftRevision              int64 `json:"draft_revision"`
+			DraftID                    int64  `json:"draft_id"`
+			DraftRevision              int64  `json:"draft_revision"`
+			QuoteText                  string `json:"quote_text"`
+			QuoteHTML                  string `json:"quote_html"`
 		}
 		if json.NewDecoder(r.Body).Decode(&b) != nil {
 			writeErr(w, 400, "Invalid email request.")
@@ -374,6 +377,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		}
 		to, cc, bcc, subject, body, uid = b.To, b.CC, b.BCC, b.Subject, b.Body, b.UID
 		draftID, draftRevision = b.DraftID, b.DraftRevision
+		quoteText, quoteHTML = b.QuoteText, b.QuoteHTML
 	}
 	var sent, uncertain bool
 	if draftID > 0 {
@@ -413,17 +417,23 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 			_ = ms.FinishEmailDraftSend(ctx, draftID, draftRevision, sent)
 		}()
 		to, cc, bcc, subject, body, uid = d.To, d.CC, d.BCC, d.Subject, d.Body, d.UID
+		quoteText, quoteHTML = d.QuoteText, d.QuoteHTML
 		cfg.Folder = d.Folder
 		atts = nil
 		for _, a := range d.Attachments {
 			atts = append(atts, email.OutAttachment{Filename: a.Filename, ContentType: a.ContentType, Data: a.Data})
 		}
 	}
-	if strings.TrimSpace(body) == "" {
+	if len(body) > maxEmailText || len(quoteText) > maxEmailText || len(quoteHTML) > maxEmailText || len(subject) > 8192 || len(to)+len(cc)+len(bcc) > 32768 {
+		writeErr(w, 400, "Message text is too large.")
+		return
+	}
+	quoteHTML = email.SanitizeQuoteHTML(quoteHTML)
+	if strings.TrimSpace(body) == "" && strings.TrimSpace(quoteText) == "" && strings.TrimSpace(quoteHTML) == "" {
 		writeErr(w, 400, "Message body is required.")
 		return
 	}
-	if len(body) > maxEmailText || len(subject) > 8192 || len(to)+len(cc)+len(bcc) > 32768 {
+	if len(quoteHTML) > maxEmailText {
 		writeErr(w, 400, "Message text is too large.")
 		return
 	}
@@ -445,7 +455,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 			subject = "Re: " + orig.Subject
 		}
 	}
-	if err := cfg.SendTo(to, cc, bcc, subject, body, inReplyTo, atts); err != nil {
+	if err := cfg.SendQuotedTo(to, cc, bcc, subject, body, quoteText, quoteHTML, inReplyTo, atts); err != nil {
 		uncertain = email.DeliveryUncertain(err)
 		writeErr(w, 502, err.Error())
 		return

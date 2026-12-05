@@ -9,7 +9,8 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 20));
   const browser = await chromium.launch({headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE_PATH});
   try {
     for (const width of [1280, 390]) {
-      const context = await browser.newContext({viewport: {width, height: 900}}), page = await context.newPage();
+      const touch = width < 760;
+      const context = await browser.newContext({viewport: {width, height: 900}, hasTouch: touch, isMobile: touch}), page = await context.newPage();
       const errors = [], writes = [], waiting = [], messages = {INBOX: [], Projects: []};
       let account = 'synthetic-mailbox-A', hold = false, active = 0, maximum = 0, reads = 0;
       for (const [folder, ids] of Object.entries({INBOX: Array.from({length: 12}, (_, i) => i + 1), Projects: [51,52]})) {
@@ -62,11 +63,51 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 20));
         await page.goto('http://mail.invalid/apps/email.html');
         await page.locator('.mrow[data-uid="1"] .mail-select-message').waitFor();
         const firstCheckbox = page.locator('.mrow[data-uid="1"] .mail-select-message');
-        await firstCheckbox.focus(); await page.keyboard.press('Space');
+        const pageCheckbox = page.locator('.mail-select-page input');
+        const opacity = locator => locator.evaluate(input => Number(getComputedStyle(input).opacity));
+        const geometry = () => page.locator('.mrow[data-uid="1"],.mrow[data-uid="1"] .mail-select-message,.mrow[data-uid="1"] .mbody').evaluateAll(elements => {
+          const origin = elements[0].getBoundingClientRect();
+          return elements.map(element => { const rect = element.getBoundingClientRect(); return [rect.x - origin.x, rect.y - origin.y, rect.width, rect.height]; });
+        });
+        await page.mouse.move(width - 2, 2);
+        await page.evaluate(() => document.activeElement?.blur());
+        assert.equal(await page.evaluate(() => matchMedia('(pointer:coarse)').matches), touch, 'The mobile fixture must exercise a real coarse pointer');
+        assert.equal(await opacity(firstCheckbox), touch ? 1 : 0, 'Message checkbox visibility at rest is wrong');
+        assert.equal(await opacity(pageCheckbox), touch ? 1 : 0, 'Page checkbox visibility at rest is wrong');
+        const reservedGeometry = await geometry();
+        assert.equal(reservedGeometry[1][2], touch ? 20 : 16, 'Hidden controls must retain their target width');
+        if (!touch) {
+          await page.locator('.mrow[data-uid="1"]').hover();
+          assert.equal(await opacity(firstCheckbox), 1, 'Hovering a message does not reveal its checkbox');
+          assert.equal(await opacity(page.locator('.mrow[data-uid="2"] .mail-select-message')), 0, 'Hovering a row reveals unrelated checkboxes');
+          assert.deepEqual(await geometry(), reservedGeometry, 'Revealing the checkbox shifted message content');
+          await page.locator('.mail-select-page').hover();
+          assert.equal(await opacity(pageCheckbox), 1, 'Hovering the page selector does not reveal its checkbox');
+          await page.mouse.move(width - 2, 2);
+        }
+        await firstCheckbox.focus();
+        await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Tab');
+        assert.equal(await firstCheckbox.evaluate(input => document.activeElement === input), true, 'Message checkbox is not reachable by keyboard');
+        assert.equal(await opacity(firstCheckbox), 1, 'Keyboard focus does not reveal the message checkbox');
+        assert.deepEqual(await geometry(), reservedGeometry, 'Focusing the checkbox shifted message content');
+        await page.keyboard.press('Space');
         assert.equal(await firstCheckbox.isChecked(), true);
+        await page.evaluate(() => document.activeElement?.blur());
+        await page.mouse.move(width - 2, 2);
+        assert.equal(await page.locator('.mail-select-message').evaluateAll(inputs => inputs.every(input => getComputedStyle(input).opacity === '1')), true,
+          'An active selection must keep all row checkboxes visible');
+        assert.equal(await opacity(pageCheckbox), 1, 'An active selection hides the page selector');
+        assert.deepEqual(await geometry(), reservedGeometry, 'Selecting a message shifted its content');
+        await firstCheckbox.focus();
         await page.keyboard.press('Space');
         assert.equal(await firstCheckbox.isChecked(), false);
-        await firstCheckbox.check();
+        await page.evaluate(() => document.activeElement?.blur());
+        await page.mouse.move(width - 2, 2);
+        assert.equal(await opacity(firstCheckbox), touch ? 1 : 0, 'Clearing the selection leaves desktop checkboxes visible at rest');
+        await pageCheckbox.focus();
+        assert.equal(await opacity(pageCheckbox), 1, 'Keyboard focus does not reveal the page selector');
+        await page.evaluate(() => document.activeElement?.blur());
+        if (touch) await firstCheckbox.tap(); else await firstCheckbox.check();
         await page.locator('.mrow[data-uid="3"] .mail-select-message').click({modifiers: ['Shift']});
         assert.equal(await page.locator('.mrow[data-uid="2"] .mail-select-message').isChecked(), true, 'Shift selection skipped an intermediate message');
         assert.equal(reads, 0, 'Selecting a message opened its body');
@@ -143,7 +184,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 20));
         assert.deepEqual(messages.INBOX.map(message => [message.uid, message.seen]), previousSeen, 'An old selection changed the new mailbox');
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'Selection controls overflow the viewport');
         assert.deepEqual(errors, []);
-        console.log('Mail selection ' + width + ': partial results, current-reader removal/preservation, bounded concurrency, source snapshots, account guard and folder-switch selection passed.');
+        console.log('Mail selection ' + width + ': hover/focus/selection visibility, stable layout, keyboard/touch access, partial results, current-reader preservation, bounded concurrency and mailbox guards passed.');
       } finally { hold = false; waiting.splice(0).forEach(resolve => resolve()); await context.close(); }
     }
   } finally { await browser.close(); }

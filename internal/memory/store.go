@@ -286,6 +286,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 			PRIMARY KEY (session_id, id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS mcp_servers_session_idx ON mcp_servers(session_id)`,
+		`ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS allowed_sessions JSONB`,
 		`CREATE TABLE IF NOT EXISTS notes (
 			id         BIGSERIAL PRIMARY KEY,
 			session_id TEXT NOT NULL DEFAULT 'default',
@@ -1038,28 +1039,45 @@ func (s *Store) collectSecrets(ctx context.Context, query string, args []interfa
 
 // MCPServerRow is the raw DB record for an MCP server configuration.
 type MCPServerRow struct {
-	ID         string
-	SessionID  string
-	Name       string
-	URL        string
-	AuthSecret string
-	Enabled    bool
-	ToolsJSON  []byte
-	CreatedAt  time.Time
+	ID              string
+	SessionID       string
+	Name            string
+	URL             string
+	AuthSecret      string
+	Enabled         bool
+	ToolsJSON       []byte
+	CreatedAt       time.Time
+	AllowedSessions []string
 }
 
 func (s *Store) MCPUpsertServer(ctx context.Context, sessionID, id, name, url, authSecret string, enabled bool, toolsJSON []byte) error {
+	return s.MCPUpsertServerForSessions(ctx, sessionID, id, name, url, authSecret, enabled, toolsJSON, nil)
+}
+
+// MCPUpsertServerForSessions optionally limits tool use to specific conversations.
+// A nil list preserves an existing restriction on reconnect; a nonnil empty
+// list denies all conversations. The MCP registry still belongs to its scope.
+func (s *Store) MCPUpsertServerForSessions(ctx context.Context, sessionID, id, name, url, authSecret string, enabled bool, toolsJSON []byte, allowedSessions []string) error {
+	var allowedJSON []byte
+	if allowedSessions != nil {
+		var err error
+		allowedJSON, err = json.Marshal(allowedSessions)
+		if err != nil {
+			return err
+		}
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO mcp_servers (id, session_id, name, url, auth_secret, enabled, tools_json, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+		INSERT INTO mcp_servers (id, session_id, name, url, auth_secret, enabled, tools_json, allowed_sessions, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
 		ON CONFLICT (session_id, id) DO UPDATE
 		SET name        = EXCLUDED.name,
 		    url         = EXCLUDED.url,
 		    auth_secret = EXCLUDED.auth_secret,
 		    enabled     = EXCLUDED.enabled,
 		    tools_json  = EXCLUDED.tools_json,
+		    allowed_sessions = COALESCE(EXCLUDED.allowed_sessions, mcp_servers.allowed_sessions),
 		    created_at  = NOW()
-	`, id, sessionID, name, url, authSecret, enabled, toolsJSON)
+	`, id, sessionID, name, url, authSecret, enabled, toolsJSON, allowedJSON)
 	return err
 }
 
@@ -1070,7 +1088,7 @@ func (s *Store) MCPDeleteServer(ctx context.Context, sessionID, id string) error
 
 func (s *Store) MCPListServers(ctx context.Context, sessionID string) ([]MCPServerRow, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, session_id, name, url, auth_secret, enabled, tools_json, created_at
+		SELECT id, session_id, name, url, auth_secret, enabled, tools_json, created_at, allowed_sessions
 		FROM mcp_servers
 		WHERE session_id = $1
 		ORDER BY created_at ASC, id ASC
@@ -1082,8 +1100,14 @@ func (s *Store) MCPListServers(ctx context.Context, sessionID string) ([]MCPServ
 	var result []MCPServerRow
 	for rows.Next() {
 		var r MCPServerRow
-		if err := rows.Scan(&r.ID, &r.SessionID, &r.Name, &r.URL, &r.AuthSecret, &r.Enabled, &r.ToolsJSON, &r.CreatedAt); err != nil {
+		var allowedJSON []byte
+		if err := rows.Scan(&r.ID, &r.SessionID, &r.Name, &r.URL, &r.AuthSecret, &r.Enabled, &r.ToolsJSON, &r.CreatedAt, &allowedJSON); err != nil {
 			return nil, err
+		}
+		if allowedJSON != nil {
+			if err := json.Unmarshal(allowedJSON, &r.AllowedSessions); err != nil {
+				return nil, fmt.Errorf("invalid MCP conversation restriction: %w", err)
+			}
 		}
 		result = append(result, r)
 	}
@@ -1101,11 +1125,16 @@ func (s *Store) MCPSetEnabled(ctx context.Context, sessionID, id string, enabled
 // overwriting its configuration. The snapshot prevents an in-flight refresh
 // from resurrecting a deleted server or updating a replacement configuration.
 func (s *Store) MCPRefreshTools(ctx context.Context, previous MCPServerRow, toolsJSON []byte) (bool, error) {
+	var allowedJSON []byte
+	if previous.AllowedSessions != nil {
+		allowedJSON, _ = json.Marshal(previous.AllowedSessions)
+	}
 	result, err := s.pool.Exec(ctx, `
 		UPDATE mcp_servers SET tools_json = $1
 		WHERE session_id = $2 AND id = $3 AND created_at = $4
 		  AND url = $5 AND auth_secret = $6 AND name = $7
-	`, toolsJSON, previous.SessionID, previous.ID, previous.CreatedAt, previous.URL, previous.AuthSecret, previous.Name)
+		  AND allowed_sessions IS NOT DISTINCT FROM $8::jsonb
+	`, toolsJSON, previous.SessionID, previous.ID, previous.CreatedAt, previous.URL, previous.AuthSecret, previous.Name, allowedJSON)
 	return result.RowsAffected() == 1, err
 }
 

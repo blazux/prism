@@ -28,6 +28,8 @@ type EmailDraft struct {
 	BCC             string                 `json:"bcc"`
 	Subject         string                 `json:"subject"`
 	Body            string                 `json:"body"`
+	QuoteText       string                 `json:"quote_text,omitempty"`
+	QuoteHTML       string                 `json:"quote_html,omitempty"`
 	UID             uint32                 `json:"uid"`
 	Folder          string                 `json:"folder"`
 	Attachments     []EmailDraftAttachment `json:"attachments,omitempty"`
@@ -50,6 +52,7 @@ func scanEmailDraft(row pgx.Row) (EmailDraft, error) {
 		return d, err
 	}
 	d.To, d.CC, d.BCC, d.Subject, d.Body = content.To, content.CC, content.BCC, content.Subject, content.Body
+	d.QuoteText, d.QuoteHTML = content.QuoteText, content.QuoteHTML
 	d.UID, d.Folder, d.Attachments = content.UID, content.Folder, content.Attachments
 	d.AttachmentCount = content.AttachmentCount
 	if d.Attachments != nil {
@@ -60,7 +63,7 @@ func scanEmailDraft(row pgx.Row) (EmailDraft, error) {
 
 const emailDraftColumns = `id, revision, client_id, account, status, updated_at, content`
 const emailDraftMetadataColumns = `id, revision, client_id, account, status, updated_at, (content - 'attachments') || jsonb_build_object('attachmentCount',jsonb_array_length(COALESCE(NULLIF(content->'attachments','null'::jsonb),'[]'::jsonb)))`
-const emailDraftListColumns = `id, revision, client_id, account, status, updated_at, (content - 'body' - 'attachments') || jsonb_build_object('attachmentCount',jsonb_array_length(COALESCE(NULLIF(content->'attachments','null'::jsonb),'[]'::jsonb)))`
+const emailDraftListColumns = `id, revision, client_id, account, status, updated_at, (content - 'body' - 'attachments' - 'quote_text' - 'quote_html') || jsonb_build_object('attachmentCount',jsonb_array_length(COALESCE(NULLIF(content->'attachments','null'::jsonb),'[]'::jsonb)))`
 
 func (s *Store) GetEmailDraft(ctx context.Context, id int64) (EmailDraft, error) {
 	return scanEmailDraft(s.pool.QueryRow(ctx, `SELECT `+emailDraftColumns+` FROM email_drafts WHERE owner_scope=$1 AND id=$2`, s.cfgScope, id))
@@ -78,7 +81,7 @@ func (s *Store) ListEmailDrafts(ctx context.Context) ([]EmailDraft, error) {
 		if err != nil {
 			return nil, err
 		}
-		d.Body, d.Attachments = "", nil
+		d.Body, d.QuoteText, d.QuoteHTML, d.Attachments = "", "", "", nil
 		out = append(out, d)
 	}
 	return out, rows.Err()
@@ -95,10 +98,12 @@ func (s *Store) SaveEmailDraft(ctx context.Context, d EmailDraft, replaceAttachm
 		BCC         string                 `json:"bcc"`
 		Subject     string                 `json:"subject"`
 		Body        string                 `json:"body"`
+		QuoteText   string                 `json:"quote_text,omitempty"`
+		QuoteHTML   string                 `json:"quote_html,omitempty"`
 		UID         uint32                 `json:"uid"`
 		Folder      string                 `json:"folder"`
 		Attachments []EmailDraftAttachment `json:"attachments"`
-	}{d.To, d.CC, d.BCC, d.Subject, d.Body, d.UID, d.Folder, d.Attachments})
+	}{d.To, d.CC, d.BCC, d.Subject, d.Body, d.QuoteText, d.QuoteHTML, d.UID, d.Folder, d.Attachments})
 	if err != nil {
 		return EmailDraft{}, err
 	}

@@ -327,7 +327,11 @@ func (s *Server) handleBuiltinTool(w http.ResponseWriter, r *http.Request) {
 		resp["images"] = images
 	}
 	if execErr != nil {
-		resp["error"] = execErr.Error()
+		message := execErr.Error()
+		if result != "" && !strings.Contains(message, result) {
+			message += "\nOutput: " + result
+		}
+		resp["error"] = message
 	}
 	if errors.Is(execErr, email.ErrAccountChanged) {
 		w.WriteHeader(http.StatusConflict)

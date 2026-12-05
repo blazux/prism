@@ -1,12 +1,13 @@
 const {chromium}=require('playwright');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const {PNG}=require(path.join(path.dirname(require.resolve('playwright-core/package.json')),'lib/utilsBundle.js'));
 const root=path.resolve(__dirname,'..');
 const sceneThemes=['prism','tech','matrix','synthwave','dracula','amber-terminal','arcade','bubblegum'];
 async function routeFixture(page){
  await page.route('http://effects.fixture/**',route=>{
   const file=new URL(route.request().url()).pathname;
   if(['/theme.js','/bgfx.js','/style.css'].includes(file))return route.fulfill({path:path.join(root,file)});
-  return route.fulfill({contentType:'text/html',body:'<!doctype html><html><head><link rel="stylesheet" href="/style.css"><script src="/theme.js"></script></head><body><div id="bg-fx"></div><script src="/bgfx.js"></script></body></html>'});
+  return route.fulfill({contentType:'text/html',body:'<!doctype html><html><head><link rel="stylesheet" href="/style.css"><script src="/theme.js"></script></head><body><div id="bg-fx"></div><div id="app"><header id="dash-header">Theme fixture</header><div id="body"><aside id="rail"></aside><main id="main"><div id="dashboard"></div></main></div></div><script src="/bgfx.js"></script></body></html>'});
  });
 }
 (async()=>{
@@ -42,6 +43,29 @@ async function routeFixture(page){
    await page.waitForFunction(before=>fixtureFrames.executed>before+2,before,{polling:25});
    assert(await canvasVisible(),'expected a visible animated canvas');
   }
+  // The rendered canvas alone can be healthy while an ancestor of the actual
+  // workspace hides it. Check the composited pixels through the complete shell.
+  // A diagnostic colour underlay isolates occlusion from moving scene details.
+  const underlay=await page.addStyleTag({content:'#bg-fx{background:rgb(17,221,119)!important}#bg-fx::before,#bg-fx::after,#bgfx-canvas{display:none!important}'});
+  async function workspacePixel(){
+   const bounds=await page.locator('#main').boundingBox();
+   assert(bounds&&bounds.width>100&&bounds.height>100,'workspace must occupy its real layout area');
+   const clip={x:Math.floor(bounds.x+bounds.width/2),y:Math.floor(bounds.y+bounds.height/2),width:1,height:1};
+   const image=PNG.sync.read(await page.screenshot({clip,animations:'disabled'}));
+   return [...image.data.subarray(0,4)];
+  }
+  await page.evaluate(()=>PrismTheme.applyBgfx(100));
+  for(const theme of await page.evaluate(()=>Object.keys(PrismTheme.getAllThemes()))){
+   await page.evaluate(theme=>PrismTheme.applyTheme(theme),theme);
+   assert.deepEqual(await workspacePixel(),[17,221,119,255],theme+' workspace shell hides the theme background');
+  }
+  // Negative control: this must see an opaque workspace overlay, even though
+  // bg-fx and its canvas retain their normal stacking order and dimensions.
+  const opaque=await page.addStyleTag({content:'#main{background:var(--bg1)!important}'});
+  assert.notDeepEqual(await workspacePixel(),[17,221,119,255],'pixel check ignored an opaque workspace overlay');
+  await opaque.evaluate(element=>element.remove());
+  assert.deepEqual(await workspacePixel(),[17,221,119,255]);
+  await underlay.evaluate(element=>element.remove());
   for(const id of ['graphite','boardroom']){
    await page.evaluate(id=>PrismTheme.applyTheme(id),id);await stopped();assert.equal(await canvasVisible(),false);
    const pseudo=await page.evaluate(()=>['::before','::after'].map(p=>{const s=getComputedStyle(document.getElementById('bg-fx'),p);return {display:s.display,animation:s.animationName}}));
@@ -154,6 +178,6 @@ async function routeFixture(page){
   }
   await clockPage.close();
   assert.deepEqual(errors,[]);
-  console.log('Theme effects: professional stillness; Prism, Cyberpunk and seven retro scenes render, animate, respect reduced motion, intensity and visibility, recover after resize, and keep equivalent 60/120 Hz motion for the new scenes.');
+  console.log('Theme effects: backgrounds remain visible through the workspace shell across all palettes; professional stillness; Prism, Cyberpunk and seven retro scenes render, animate, respect reduced motion, intensity and visibility, recover after resize, and keep equivalent 60/120 Hz motion for the new scenes.');
  } finally {await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});

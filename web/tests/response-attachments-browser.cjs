@@ -38,14 +38,16 @@ function fn(name){const start=source.indexOf('function '+name+'(');const end=sou
   return canvas.toDataURL('image/jpeg').split(',')[1];
  });
  savedImageBytes=imageBytes;
- await page.evaluate(bytes=>{document.getElementById('chat-messages').innerHTML='';pendingAttachments.push({images:[bytes],path:'/api/chat/attachment?id=abc',title:'image.png'});finalizeStream()},imageBytes);
+ // Live attachments use their immutable preview URL, just like restored history.
+ await page.evaluate(()=>{document.getElementById('chat-messages').innerHTML='';pendingAttachments.push({path:'/api/chat/attachment?id=abc',title:'image.png'});finalizeStream()});
  assert.equal(await page.locator('img').count(),1);assert.equal(await page.locator('a').count(),1);
  const thumbnail=page.locator('.chat-response-attachments img');
  await thumbnail.evaluate(image=>image.decode());
+ assert((await thumbnail.getAttribute('src')).endsWith('&preview=1'));
  const thumbWidth=(await thumbnail.boundingBox()).width;
  await thumbnail.click();
  assert(await page.locator('dialog.chat-image-preview').isVisible(),'attachment image opens on click');
- assert.equal(await page.locator('dialog img').getAttribute('src'),await thumbnail.getAttribute('src'));
+ assert.equal(await page.locator('dialog img').getAttribute('src'),await thumbnail.evaluate(image=>image.currentSrc||image.src));
  assert((await page.locator('dialog img').boundingBox()).width>thumbWidth,'preview enlarges the thumbnail');
  assert(await page.locator('dialog').evaluate(el=>el.scrollWidth<=el.clientWidth),'preview fits narrow screens');
  await page.evaluate(()=>{window.chatEscapeCount=0;document.addEventListener('keydown',e=>{if(e.key==='Escape')window.chatEscapeCount++})});
@@ -78,6 +80,21 @@ function fn(name){const start=source.indexOf('function '+name+'(');const end=sou
   await page.keyboard.press('Escape');
   await page.locator('dialog').waitFor({state:'detached'});
  }
+ await page.evaluate(()=>{
+  appendToolUse({id:'mcp-screen',tool:'desktop_observe',input:{}});
+  appendToolResult({id:'mcp-screen',output:'Current desktop',image_urls:[
+   '/api/chat/attachment?session=default&id=desktop&name=screen.png&preview=1',
+   'javascript:alert(1)','https://outside.invalid/screen.png'
+  ]});
+ });
+ const desktopImage=page.locator('#tool-mcp-screen .tool-block-images img');
+ assert.equal(await desktopImage.count(),1,'tool previews only accept authenticated local attachment URLs');
+ await desktopImage.evaluate(image=>image.decode());
+ assert((await desktopImage.getAttribute('src')).startsWith('/api/chat/attachment?'));
+ await desktopImage.click();
+ assert(await page.locator('dialog').isVisible(),'MCP screenshots open in the existing image viewer');
+ await page.keyboard.press('Escape');
+ await page.locator('dialog').waitFor({state:'detached'});
  await page.evaluate(()=>{
   localStorage.setItem('history',JSON.stringify([
    {role:'user',content:'Draw a landscape'},

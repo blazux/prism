@@ -210,7 +210,7 @@ func (e *ToolExecutor) MCPServers(ctx context.Context) ([]mcp.ServerConfig, erro
 	if scope == "" {
 		return nil, nil
 	}
-	return e.mcpMgr.List(ctx, scope)
+	return e.mcpMgr.ListForSession(ctx, scope, e.sessionID)
 }
 
 func (e *ToolExecutor) AllDynamicTools() []ollama.Tool {
@@ -223,7 +223,7 @@ func (e *ToolExecutor) AllDynamicTools() []ollama.Tool {
 		tools = append(tools, OutboundCallTools...)
 	}
 	if e.mcpMgr != nil && e.mcpScope() != "" {
-		tools = append(tools, e.mcpMgr.ToOllamaTools(e.mcpScope())...)
+		tools = append(tools, e.mcpMgr.ToOllamaTools(e.mcpScope(), e.sessionID)...)
 	}
 	// Drop tools hidden from this session (group-disabled / admin-only /
 	// user opt-outs) so the model never sees them.
@@ -244,7 +244,7 @@ func (e *ToolExecutor) mcpSessionFor(name string) (string, bool) {
 	if e.mcpMgr == nil {
 		return "", false
 	}
-	if scope := e.mcpScope(); scope != "" && e.mcpMgr.HasTool(scope, name) {
+	if scope := e.mcpScope(); scope != "" && e.mcpMgr.HasTool(scope, name, e.sessionID) {
 		return scope, true
 	}
 	return "", false
@@ -1056,7 +1056,8 @@ func (e *ToolExecutor) execute(ctx context.Context, name string, rawArgs json.Ra
 		// Route to MCP server if the tool is provided by one (own session first,
 		// then the group's shared servers).
 		if sess, ok := e.mcpSessionFor(name); ok {
-			return wrap(e.mcpMgr.CallTool(ctx, sess, name, rawArgs))
+			result, err := e.mcpMgr.CallToolResult(ctx, sess, name, rawArgs, e.sessionID)
+			return result.Text, result.Images, err
 		}
 		return "", nil, fmt.Errorf("unknown tool: %s%s", name, e.toolNameHint(name))
 	}

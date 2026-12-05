@@ -11,6 +11,8 @@ from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 from playwright.sync_api import sync_playwright
 origin=os.getenv('PRISM_MAIL_TEST_URL','http://127.0.0.1:4892')
+account='composer-fixture-mailbox'
+html_original='<html><head><style>.noise{color:red}</style></head><body><p>First paragraph <b>bold</b></p><p>Second<br>line</p><script>window.__unsafe=1</script></body></html>'
 messages=[{'uid':1054,'from':'Ada <ada@example.test>','to':'me@example.test','cc':'team@example.test','subject':'Earlier','date':'2026-10-15T06:28:32Z','seen':True},{'uid':1055,'from':'Ben <ben@example.test>','to':'me@example.test','subject':'Latest','date':'2026-10-15T04:41:59-07:00','seen':True}]
 state={'pause':False,'route':None,'send_requests':0,'drafts':{},'next_draft':1,'fail_save':False,'conflict':False,'allow_send':False}
 errors=[];external=[]
@@ -29,13 +31,16 @@ window.rpc=args=>new Promise((resolve,reject)=>{const id='test-'+(++seq);const t
   if asset.is_file():route.fulfill(path=str(asset))
   else:route.fulfill(status=404,body='Not found')
   return
- if path=='/api/email/config':data={'configured':True,'has_password':True,'user':'me@example.test','from':'me@example.test','list_limit':60,'signature':'Vincent\nThe Last Server'}
- elif path=='/api/email/list':data={'messages':messages}
+ if path=='/api/email/config':data={'configured':True,'has_password':True,'user':'me@example.test','from':'me@example.test','list_limit':60,'signature':'Vincent\nThe Last Server','account':account}
+ elif path=='/api/email/list':data={'messages':messages,'account':account}
  elif path=='/api/email/tags':data={}
  elif path=='/api/builtin/email':data={'result':json.dumps([{'name':'INBOX','role':'inbox','unread':0,'total':2}])}
  elif path=='/api/email/read':
   if state['pause']:state['route']=route;return
-  uid=int(parse_qs(url.query)['uid'][0]);data={'message':dict(next(m for m in messages if m['uid']==uid),body='<html><head><style>.noise{color:red}</style></head><body><p>First paragraph <b>bold</b></p><p>Second<br>line</p><script>window.__unsafe=1</script><img src="https://tracking.invalid/pixel"></body></html>' if uid==1055 else 'Plain original\nSecond line')}
+  uid=int(parse_qs(url.query)['uid'][0])
+  message=dict(next(m for m in messages if m['uid']==uid),body='First paragraph bold\nSecond\nline' if uid==1055 else 'Plain original\nSecond line',bodyIsHTML=False)
+  if uid==1055:message['htmlBody']=html_original
+  data={'message':message,'account':account}
  elif path=='/api/email/drafts':
   query=parse_qs(url.query);method=route.request.method
   def metadata(d):
@@ -85,29 +90,41 @@ with sync_playwright() as p:
  result=page.evaluate("rpc({action:'open',app:'email',folder:'INBOX',uid:1055})")
  assert result.get('status')=='opened',result
  assert result['reply_to']=={'folder':'INBOX','uid':1055}
- assert '> First paragraph bold' in result['body'] and '> Second\n> line' in result['body'],result['body']
+ assert 'First paragraph' not in result['body'] and '> ' not in result['body'],result['body']
  assert '.noise' not in result['body'] and '__unsafe' not in result['body']
+ f=page.query_selector('#mail').content_frame()
+ quote=frame.frame_locator('#c-quote-frame')
+ quote.locator('b').filter(has_text=re.compile('^bold$')).wait_for()
+ assert 'First paragraph bold' in quote.locator('body').inner_text()
+ assert 'Second\nline' in quote.locator('body').inner_text()
+ assert frame.locator('#c-quote-separator').evaluate('e=>e.tagName')=='HR'
+ original_quote=f.evaluate('({text:composeQuoteText,html:composeQuoteHTML})')
+ assert '<b>bold</b>' in original_quote['html']
+ assert 'First paragraph bold' in original_quote['text']
  assert frame.locator('#c-body').evaluate('(e)=>e.selectionStart')==0
  edited=page.evaluate("args=>rpc(args)",dict(action='update',revision=result['revision'],body='My answer'+result['body']))
  assert edited['status']=='updated'
+ assert f.evaluate('({text:composeQuoteText,html:composeQuoteHTML})')==original_quote
  blocked=page.evaluate("rpc({action:'open',app:'email',uid:1054})")
  assert 'already open' in blocked.get('error',''),blocked
  assert frame.locator('#c-body').input_value().startswith('My answer')
- f=page.frames[1];f.evaluate('closeCompose(true)')
+ f.evaluate('closeCompose(true)')
  f.evaluate('openMessage(1054)');frame.locator('.reading .btn-accent').filter(has_text='Reply').wait_for()
  frame.locator('.reading .btn-accent').filter(has_text='Reply').click()
- assert '> Plain original\n> Second line' in frame.locator('#c-body').input_value()
+ assert 'Plain original' not in frame.locator('#c-body').input_value()
+ assert 'Plain original\nSecond line' in quote.locator('body').inner_text()
  f.evaluate('closeCompose(true)');f.evaluate('replyAll()')
  assert frame.locator('#c-to').input_value()=='ada@example.test'
  assert frame.locator('#c-cc').input_value()=='team@example.test'
- assert '> Plain original' in frame.locator('#c-body').input_value()
+ assert 'Plain original' not in frame.locator('#c-body').input_value()
+ assert 'Plain original' in quote.locator('body').inner_text()
  f.evaluate('closeCompose(true)')
  state['pause']=True
  page.evaluate("()=>{window.pendingReply=rpc({action:'open',app:'email',uid:1054})}")
  page.wait_for_timeout(100)
  assert state['route'] is not None
  f.evaluate("compose();document.getElementById('c-body').value='A draft I started myself'")
- state['route'].fulfill(content_type='application/json',body=json.dumps({'message':dict(messages[0],body='Plain original')}))
+ state['route'].fulfill(content_type='application/json',body=json.dumps({'message':dict(messages[0],body='Plain original',bodyIsHTML=False)}))
  blocked=page.evaluate('window.pendingReply')
  assert 'composer changed' in blocked.get('error',''),blocked
  assert frame.locator('#c-body').input_value()=='A draft I started myself'
@@ -130,7 +147,7 @@ with sync_playwright() as p:
  assert edited['status']=='updated',edited
  assert state['drafts'][saved_id]['cc']=='second@example.test'
  page.reload();page.wait_for_function('window.ready')
- frame=page.frame_locator('#mail');frame.locator('.mrow').first.wait_for();f=page.frames[1]
+ frame=page.frame_locator('#mail');frame.locator('.mrow').first.wait_for();f=page.query_selector('#mail').content_frame()
  frame.locator('.nav-item').filter(has_text='Prism drafts').click()
  frame.locator('.saved-draft').filter(has_text='Résumé du dépannage').click()
  frame.locator('#overlay.open').wait_for()

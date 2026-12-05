@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -148,6 +149,22 @@ type imageURLField struct {
 	URL string `json:"url"`
 }
 
+func imageDataURL(data string) string {
+	mediaType := "image/jpeg" // Retain legacy inputs whose format cannot be identified.
+	header := data
+	// Detect the format without allocating another full screenshot per message.
+	if limit := base64.StdEncoding.EncodedLen(512); len(header) > limit {
+		header = header[:limit]
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(header); err == nil {
+		switch detected := http.DetectContentType(decoded); detected {
+		case "image/jpeg", "image/png", "image/gif", "image/webp":
+			mediaType = detected
+		}
+	}
+	return "data:" + mediaType + ";base64," + data
+}
+
 // buildMessages converts the pivot history to OpenAI shape. OpenAI strictly
 // requires that every assistant tool_call carries an id and every subsequent
 // tool result references it via tool_call_id. PRISM's history doesn't track
@@ -174,7 +191,7 @@ func buildMessages(in []ollama.Message) []chatMsg {
 		for _, img := range toolImages {
 			parts = append(parts, contentPart{
 				Type:     "image_url",
-				ImageURL: &imageURLField{URL: "data:image/jpeg;base64," + img},
+				ImageURL: &imageURLField{URL: imageDataURL(img)},
 			})
 		}
 		out = append(out, chatMsg{Role: "user", Content: parts})
@@ -228,7 +245,7 @@ func buildMessages(in []ollama.Message) []chatMsg {
 				for _, img := range m.Images {
 					parts = append(parts, contentPart{
 						Type:     "image_url",
-						ImageURL: &imageURLField{URL: "data:image/jpeg;base64," + img},
+						ImageURL: &imageURLField{URL: imageDataURL(img)},
 					})
 				}
 				out = append(out, chatMsg{Role: m.Role, Content: parts})

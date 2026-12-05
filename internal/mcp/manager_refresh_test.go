@@ -149,20 +149,20 @@ func TestRefreshReplacesCatalogueAndConnectionPreservingSettings(t *testing.T) {
 			if m.clients[auth+":fixture-mcp"] == oldClient {
 				t.Fatal("connection not renewed")
 			}
-			if got := m.ToOllamaTools(auth); len(got) != 0 {
+			if got := m.ToOllamaTools(auth, "conversation"); len(got) != 0 {
 				t.Fatal("disabled server exposed tools")
 			}
 			if err := m.SetEnabled(ctx, auth, "fixture-mcp", true); err != nil {
 				t.Fatal(err)
 			}
-			if m.HasTool(auth, "removed") || !m.HasTool(auth, "added") {
+			if m.HasTool(auth, "removed", "conversation") || !m.HasTool(auth, "added", "conversation") {
 				t.Fatal("agent catalogue not refreshed")
 			}
-			visible := m.ToOllamaTools(auth)
+			visible := m.ToOllamaTools(auth, "conversation")
 			if len(visible) != 2 || visible[0].Function.Parameters.Properties["new_argument"].Type != "string" {
 				t.Fatal("changed tool schema not exposed to the agent", visible)
 			}
-			if result, err := m.CallTool(ctx, auth, "added", nil); err != nil || result != "new connection" {
+			if result, err := m.CallTool(ctx, auth, "added", nil, "conversation"); err != nil || result != "new connection" {
 				t.Fatal(result, err)
 			}
 			refreshedClient := m.clients[auth+":fixture-mcp"]

@@ -29,6 +29,27 @@ function fixture(post) {
 }
 const saved=(body,revision)=>({draft:{...body,id:12,revision}});
 
+test('server-normalized quote is adopted once and does not create an unsaved loop',async()=>{
+ const f=fixture((body,n)=>({draft:{...body,id:12,revision:n,quote_html:'<p>Canonical original</p>'}}));
+ f.run("composeQuoteText='Original';composeQuoteHTML='<p style=\"color:red\">Original</p>'");
+ await f.run('flushDraft()');assert.equal(f.writes.length,1);assert.equal(f.run('composeQuoteHTML'),'<p>Canonical original</p>');
+ assert.equal(f.fields['c-status'].textContent,'Saved in Prism');await f.run('flushDraft()');assert.equal(f.writes.length,1);
+});
+test('removing a quote during a save persists its removal after the older canonical response',async()=>{
+ let finish;const f=fixture((body,n)=>n===1?new Promise(resolve=>finish=()=>resolve({draft:{...body,id:12,revision:1,quote_html:'<p>Canonical original</p>'}})):saved(body,n));
+ f.run("composeQuoteText='Original';composeQuoteHTML='<p>Original</p>'");
+ const saving=f.run('flushDraft()');await turn();
+ f.run("composeQuoteText='';composeQuoteHTML=''");finish();await saving;
+ assert.equal(f.writes.length,2);assert.equal(f.writes[1].quote_text,'');assert.equal(f.writes[1].quote_html,'');assert.equal(f.run('composeQuoteHTML'),'');
+ assert.equal(f.fields['c-body'].value,'Initial draft');assert.equal(f.fields['c-status'].textContent,'Saved in Prism');
+});
+test('a quote-only draft is saved and a copy preserves the separate citation',async()=>{
+ const f=fixture((body,n)=>saved(body,n));f.fields['c-to'].value='';f.fields['c-body'].value='';
+ f.run("composeQuoteText='From: original@example.test\\n\\nOriginal';composeQuoteHTML='<p>Original</p>'");
+ await f.run('flushDraft()');assert.equal(f.writes[0].body,'');assert.match(f.writes[0].quote_text,/Original/);
+ await f.run('saveDraftCopy()');assert.equal(f.writes[1].quote_html,'<p>Original</p>');assert.equal(f.writes[1].body,'');
+});
+
 test('typing during a save is serialized into the next revision without replacing local text',async()=>{
  let finish;
  const f=fixture((body,n)=>n===1?new Promise(resolve=>finish=()=>resolve(saved(body,1))):saved(body,2));

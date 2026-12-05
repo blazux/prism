@@ -36,13 +36,14 @@ type oauthState struct {
 // pendingOAuth is a flow awaiting the user's consent redirect, keyed by the CSRF
 // `state`. In-memory and short-lived — a restart drops it and the user re-clicks.
 type pendingOAuth struct {
-	sessionID   string
-	name        string
-	url         string
-	meta        *OAuthMeta
-	verifier    string
-	redirectURI string
-	created     time.Time
+	sessionID       string
+	name            string
+	url             string
+	meta            *OAuthMeta
+	verifier        string
+	redirectURI     string
+	created         time.Time
+	allowedSessions []string
 }
 
 var oauthHTTP = &http.Client{Timeout: 20 * time.Second}
@@ -58,6 +59,12 @@ func randToken() string {
 // pointer from the 401 (may be empty — discovery then falls back to well-known).
 // The pending flow is remembered by the returned state.
 func (m *Manager) StartOAuth(ctx context.Context, sessionID, name, url, resourceMeta, redirectURI string) (authorizeURL, state string, err error) {
+	return m.StartOAuthForSessions(ctx, sessionID, name, url, resourceMeta, redirectURI, nil)
+}
+
+// StartOAuthForSessions carries conversation restrictions through consent so
+// completing a new restricted connection cannot silently make it unrestricted.
+func (m *Manager) StartOAuthForSessions(ctx context.Context, sessionID, name, url, resourceMeta, redirectURI string, allowedSessions []string) (authorizeURL, state string, err error) {
 	meta, err := discoverOAuth(ctx, oauthHTTP, resourceMeta, url)
 	if err != nil {
 		return "", "", err
@@ -78,7 +85,12 @@ func (m *Manager) StartOAuth(ctx context.Context, sessionID, name, url, resource
 			delete(m.pending, k)
 		}
 	}
-	m.pending[state] = &pendingOAuth{sessionID, name, url, meta, verifier, redirectURI, time.Now()}
+	var allowed []string
+	if allowedSessions != nil {
+		allowed = append([]string{}, allowedSessions...)
+	}
+	m.pending[state] = &pendingOAuth{sessionID: sessionID, name: name, url: url, meta: meta,
+		verifier: verifier, redirectURI: redirectURI, created: time.Now(), allowedSessions: allowed}
 	m.pendingMu.Unlock()
 
 	return meta.authorizeURL(redirectURI, state, verifier), state, nil
@@ -103,7 +115,7 @@ func (m *Manager) CompleteOAuth(ctx context.Context, state, code string) ([]Tool
 		return nil, err
 	}
 	// Connect with the freshly-minted bearer; this lists tools and persists the row.
-	return m.Connect(ctx, p.sessionID, p.name, p.url, oauthSecretPrefix+id)
+	return m.ConnectForSessions(ctx, p.sessionID, p.name, p.url, oauthSecretPrefix+id, p.allowedSessions)
 }
 
 func (m *Manager) saveOAuthState(ctx context.Context, scope, id string, st *oauthState) error {

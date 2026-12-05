@@ -3,7 +3,7 @@
 const {chromium}=require('playwright');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..'),origin='http://127.0.0.1:4893',account='fixture-mailbox';
-const original={uid:17,folder:'INBOX',from:'No reply <noreply@example.test>',replyTo:'support@example.test',to:'me@example.test, teammate@example.test',cc:'team@example.test',subject:'Résumé du dossier',date:'2026-11-26T10:00:00Z',seen:false,body:'Bonjour, voici le dossier avec ses deux pièces jointes.',attachments:[{filename:'résumé.txt',contentType:'text/plain',size:40},{filename:'octets.bin',contentType:'application/octet-stream',size:4}]};
+const original={uid:17,folder:'INBOX',from:'No reply <noreply@example.test>',replyTo:'support@example.test',to:'me@example.test, teammate@example.test',cc:'team@example.test',subject:'Résumé du dossier',date:'2026-11-26T10:00:00Z',seen:false,body:'Bonjour, voici le dossier avec ses deux pièces jointes.',bodyIsHTML:false,htmlBody:'<p>Bonjour, voici le dossier avec ses deux pièces jointes.</p><table><tr><th>État</th><td>Déjà vérifié</td></tr></table>',attachments:[{filename:'résumé.txt',contentType:'text/plain',size:40},{filename:'octets.bin',contentType:'application/octet-stream',size:4}]};
 const bytes=[Buffer.from('Pièce jointe déjà vérifiée — résumé.'),Buffer.from([0,255,13,10])];
 ;(async()=>{
  const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.CHROMIUM_EXECUTABLE_PATH}:{})});
@@ -57,16 +57,19 @@ const bytes=[Buffer.from('Pièce jointe déjà vérifiée — résumé.'),Buffer
   assert.equal(await page.locator('#c-to').inputValue(),'support@example.test, teammate@example.test');
   assert.equal(await page.locator('#c-cc').inputValue(),'team@example.test');
   await page.evaluate(()=>closeCompose(true));
+  const earlierDrafts=drafts.size;
   await page.evaluate(()=>{window.pendingForward=forward();});
   await page.locator('#overlay.open').waitFor();await page.locator('#c-to').fill('recipient@example.test');
   await page.locator('#c-body').fill('Ma note personnelle, avec les originaux.');
   await page.waitForFunction(()=>document.getElementById('c-status').textContent.includes('(1/2)'),null,{polling:50});
-  assert(await page.locator('#send-mail').isDisabled());assert.equal(drafts.size,0,'An incomplete forward must not become a saved draft');
+  assert(await page.locator('#send-mail').isDisabled());assert.equal(drafts.size,earlierDrafts,'An incomplete forward must not become a saved draft');
   await page.evaluate(()=>doSend());assert.equal(sendRequests,0);
   assert.equal(await page.evaluate(()=>composeAtts.length),0,'Partial downloads must not appear as a complete forward');
   hold=false;releaseSecond();assert.equal(await page.evaluate(()=>pendingForward),true);
   await page.evaluate(()=>flushDraft());
   const saved=[...drafts.values()].at(-1);assert.equal(saved.body,'Ma note personnelle, avec les originaux.');assert.equal(saved.attachments.length,2);
+  assert.match(saved.quote_text,/Bonjour, voici le dossier/);assert.match(saved.quote_html,/<table\b/i);
+  assert.equal(await page.locator('#c-quote-separator').count(),1);assert.equal(await page.locator('#c-body').inputValue(),saved.body);
   assert.equal(saved.attachments[0].filename,'résumé.txt');assert.equal(saved.attachments[0].content_type,'text/plain');
   assert.deepEqual(Buffer.from(saved.attachments[0].data,'base64'),bytes[0]);assert.deepEqual(Buffer.from(saved.attachments[1].data,'base64'),bytes[1]);
   await page.evaluate(()=>closeCompose(true));failSecond=true;

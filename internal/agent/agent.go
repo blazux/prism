@@ -23,19 +23,20 @@ import (
 )
 
 type Event struct {
-	Usage   *ModelUsage     `json:"usage,omitempty"`
-	Type    string          `json:"type"`
-	Content string          `json:"content,omitempty"`
-	Tool    string          `json:"tool,omitempty"`
-	Input   json.RawMessage `json:"input,omitempty"`
-	Output  string          `json:"output,omitempty"`
-	ID      string          `json:"id,omitempty"`
-	Title   string          `json:"title,omitempty"`
-	Path    string          `json:"path,omitempty"`
-	Cols    int             `json:"cols,omitempty"`
-	Height  int             `json:"height,omitempty"`
-	Images  []string        `json:"images,omitempty"`
-	IsError bool            `json:"is_error,omitempty"` // tool_result: the tool failed (Output holds the error text)
+	Usage     *ModelUsage     `json:"usage,omitempty"`
+	Type      string          `json:"type"`
+	Content   string          `json:"content,omitempty"`
+	Tool      string          `json:"tool,omitempty"`
+	Input     json.RawMessage `json:"input,omitempty"`
+	Output    string          `json:"output,omitempty"`
+	ID        string          `json:"id,omitempty"`
+	Title     string          `json:"title,omitempty"`
+	Path      string          `json:"path,omitempty"`
+	Cols      int             `json:"cols,omitempty"`
+	Height    int             `json:"height,omitempty"`
+	Images    []string        `json:"images,omitempty"`
+	ImageURLs []string        `json:"image_urls,omitempty"`
+	IsError   bool            `json:"is_error,omitempty"` // tool_result: the tool failed (Output holds the error text)
 }
 
 const (
@@ -1629,12 +1630,23 @@ func (a *Agent) Chat(ctx context.Context, userMsg string, images []string, event
 				endVoiceTurn = true
 			}
 
+			// Response attachments already have an immutable download/preview URL.
+			// Keep their pixels for model vision without duplicating them in the
+			// browser's tool-result and attachment replay events.
+			var imageURLs []string
+			if tc.Function.Name != "add_attachment" && len(toolImages) > 0 {
+				var previewErr error
+				imageURLs, previewErr = a.executor.toolImagePreviewURLs(toolImages)
+				if previewErr != nil {
+					log.Printf("[agent] could not save tool image previews: %v", previewErr)
+				}
+			}
 			events <- Event{
-				Type:    "tool_result",
-				ID:      toolID,
-				Output:  result,
-				Images:  toolImages,
-				IsError: toolFailed,
+				Type:      "tool_result",
+				ID:        toolID,
+				Output:    result,
+				ImageURLs: imageURLs,
+				IsError:   toolFailed,
 			}
 			if tc.Function.Name == "add_attachment" && !toolFailed {
 				var attached struct {
@@ -1644,7 +1656,7 @@ func (a *Agent) Chat(ctx context.Context, userMsg string, images []string, event
 					} `json:"attachment"`
 				}
 				if json.Unmarshal([]byte(result), &attached) == nil && attached.Attachment.URL != "" {
-					events <- Event{Type: "attachment", Images: toolImages, Path: attached.Attachment.URL, Title: attached.Attachment.Name}
+					events <- Event{Type: "attachment", Path: attached.Attachment.URL, Title: attached.Attachment.Name}
 				}
 			}
 
@@ -1654,9 +1666,16 @@ func (a *Agent) Chat(ctx context.Context, userMsg string, images []string, event
 			} else if len(toolImages) > 0 {
 				toolMsg.Images = toolImages
 			}
+			if a.chatBlind && len(toolMsg.Images) > 0 {
+				toolMsg.Content += "\n[This tool returned an image, but the selected chat model is configured without vision and cannot inspect it.]"
+				toolMsg.Images = nil
+			}
 			toolMsg.DBID = a.saveToolBatchMessageToDB(ctx, toolMsg)
 			a.histMu.Lock()
 			a.history = append(a.history, toolMsg)
+			if len(toolMsg.Images) > 0 {
+				pruneSupersededDesktopScreenshots(a.history)
+			}
 			a.histMu.Unlock()
 			if loopError == "" && toolLoops.observe(tc, result, toolMsg.Images) == toolLoopStop {
 				loopError = fmt.Sprintf(
@@ -1834,6 +1853,7 @@ func (a *Agent) callOllamaWithReminder(ctx context.Context, learningsCtx string,
 	toolJSON, _ := json.Marshal(tools)
 	a.histMu.Lock()
 	a.contextOverheadChars = len(prompt) + len(toolJSON)
+	pruneSupersededDesktopScreenshots(a.history)
 	a.histMu.Unlock()
 	a.compactLiveContextIfNeeded(ctx, events)
 	a.histMu.Lock()

@@ -452,25 +452,55 @@ func (e *ToolExecutor) addAttachment(path string) (string, []string, error) {
 		}
 		return "", nil, fmt.Errorf("could not read %q: %w", path, err)
 	}
+	name := filepath.Base(path)
+	attachmentURL, err := e.snapshotAttachment(name, data)
+	if err != nil {
+		return "", nil, err
+	}
+	result, _ := json.Marshal(map[string]any{"message": "File attached to your response.", "attachment": map[string]string{"name": name, "url": attachmentURL}})
+	if !imageExts[strings.ToLower(filepath.Ext(path))] {
+		return string(result), nil, nil
+	}
+	return string(result), []string{base64.StdEncoding.EncodeToString(data)}, nil
+}
+
+func (e *ToolExecutor) snapshotAttachment(name string, data []byte) (string, error) {
 	session := e.sessionID
 	if session == "" {
 		session = "default"
 	}
 	idBytes := make([]byte, 16)
 	if _, err := rand.Read(idBytes); err != nil {
-		return "", nil, err
+		return "", err
 	}
 	id := hex.EncodeToString(idBytes)
-	name := filepath.Base(path)
 	if err := workspace.WriteFile(e.workspaceDir, AttachmentFilePath(session, id, name), data); err != nil {
-		return "", nil, err
+		return "", err
 	}
 	query := url.Values{"session": {session}, "id": {id}, "name": {name}}
-	result, _ := json.Marshal(map[string]any{"message": "File attached to your response.", "attachment": map[string]string{"name": name, "url": "/api/chat/attachment?" + query.Encode()}})
-	if !imageExts[strings.ToLower(filepath.Ext(path))] {
-		return string(result), nil, nil
+	return "/api/chat/attachment?" + query.Encode(), nil
+}
+
+// Tool images stay in model context, while the browser replay retains small,
+// authenticated immutable references instead of another copy of their pixels.
+func (e *ToolExecutor) toolImagePreviewURLs(images []string) ([]string, error) {
+	var urls []string
+	for i, encoded := range images {
+		data, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || len(data) == 0 {
+			return nil, fmt.Errorf("invalid tool image")
+		}
+		ext := map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}[http.DetectContentType(data)]
+		if ext == "" {
+			return nil, fmt.Errorf("unsupported tool image format")
+		}
+		url, err := e.snapshotAttachment(fmt.Sprintf("tool-image-%d%s", i+1, ext), data)
+		if err != nil {
+			return nil, err
+		}
+		urls = append(urls, url+"&preview=1")
 	}
-	return string(result), []string{base64.StdEncoding.EncodeToString(data)}, nil
+	return urls, nil
 }
 
 // Preserve the install status while bounding returned logs, without a pipeline

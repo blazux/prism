@@ -63,6 +63,8 @@ jobs:
             web/tests/preferences-browser.cjs \
             web/tests/email-selection-browser.cjs \
             web/tests/email-forward-browser.cjs \
+            web/tests/email-html-browser.cjs \
+            web/tests/email-drafts-list-browser.cjs \
             web/tests/email-refresh-browser.cjs \
             web/tests/frame-theme-browser.cjs \
             web/tests/settings-chat-browser.cjs \

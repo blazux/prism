@@ -82,7 +82,7 @@ func TestSingleOwnerMCPMigratesWithoutLosingConnectionsOrCredentials(t *testing.
 		t.Fatal("migration is not idempotent")
 	}
 	s := &Server{memStore: owner, mcpMgr: mcp.NewManager(owner)}
-	tools := s.mcpMgr.ToOllamaTools("global")
+	tools := s.mcpMgr.ToOllamaTools("global", "scan")
 	if len(tools) != 1 || tools[0].Function.Description != "Existing" {
 		t.Fatal("legacy tool masked the existing installation connection", tools)
 	}

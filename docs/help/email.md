@@ -34,7 +34,10 @@ Search is within the selected folder. Categories and tags filter the loaded
 page; they remain separate from actual IMAP folders.
 
 Select messages using their checkboxes, or use **This page** to select the
-visible messages. The selection toolbar can archive, move, send to Trash or
+visible messages. With a mouse, checkboxes appear when you hover over a message
+or focus its controls with the keyboard. They stay visible while messages are
+selected. On touchscreens, checkboxes remain visible.
+The selection toolbar can archive, move, send to Trash or
 mark several messages read or unread. For example, select twenty newsletters
 and archive them together. The progress report distinguishes confirmed changes,
 changes that could not be confirmed and messages not processed. Successful
@@ -124,16 +127,29 @@ saving fails. Open **Prism drafts** to continue a saved message after closing
 the app, reloading the page or restarting Prism. These drafts are separate from
 your mailbox's IMAP Drafts folder and do not synchronize to other mail clients.
 
-**Save & close** keeps the draft; use **Delete draft** to remove it explicitly.
+**Save & close** keeps the draft. In **Prism drafts**, use the **Delete draft** button
+beside a saved message and confirm to delete it and its attachments without
+sending it. The composer's **Delete draft** button also removes the open draft.
 If another tab changes a draft, Prism refuses to overwrite that saved version
 and keeps your current text visible. Review both versions before continuing.
 A failed send keeps the draft. If the connection fails during sending, check
 your mailbox before retrying: the server may already have accepted the message.
-Reply and Reply all include the original message as quoted text below your
-answer. They use the message's Reply-To address when one is provided. The list
-sorts by the actual timestamp, regardless of the sender's timezone.
+Reply and Reply all place the original message below a horizontal separator,
+with its sender, recipients, date and subject. HTML originals retain their
+paragraphs, links, lists and tables. Write your answer in the message field
+above the original. Prism sends these replies with an HTML version and a
+plain-text alternative for clients that need it. Replies use the message's
+Reply-To address when one is provided. The list sorts by the actual timestamp,
+regardless of the sender's timezone.
+**Remove original** removes the quoted message from the draft. Its formatting
+and content are saved with the draft while it is included.
 
-Forward includes the original attachments. Prism downloads them before saving
+Quoted HTML keeps passive inline formatting. Images embedded in the original
+email through `cid:` references are not reattached to the quotation; images
+hosted at web URLs can still appear.
+
+Forward retains the original message below the same separator and includes its
+attachments. Prism downloads them before saving
 or sending the forwarded draft. If a download fails, your text stays in the
 composer and sending is blocked. Use **Retry attachments**, or explicitly
 choose to continue without the original attachments. Your own added files are
@@ -161,8 +177,10 @@ with only the changed `to`, `cc`, `bcc`, `subject` or `body` fields. Changes
 appear directly in the composer and are saved as a Prism draft. This never
 sends mail. A save failure is reported; do not describe the draft as saved
 until the update succeeds.
-When replacing a reply body, keep the quoted original below the answer unless
-the user wants it removed.
+In new replies and forwards, `body` contains the editable answer. Prism keeps
+the original message separately and preserves it when the user or agent edits
+the answer; do not paste another copy into `body`. Older saved drafts retain
+their existing text, including any quotation already inside that text.
 For a long body, follow `next_offset` while `truncated=true` before rewriting it.
 If the user types or changes documents after the read, an update is rejected;
 read again and reconsider the change. Do not retry a stale replacement blindly.
@@ -187,6 +205,11 @@ token in the authorization header, never in a link or user-facing output.
   response. Omit `attachments` to preserve existing files; an empty array
   removes them. Attachment objects use `filename`, `content_type` and base64
   `data`, with a combined decoded limit of 20 MiB.
+  Optional `quote_text` and `quote_html` keep an original message separate from
+  the editable answer. Omit them when updating an existing draft to preserve
+  its quotation; set both to empty strings to remove it. HTML is sanitized on
+  the server. Prism builds the outgoing text and HTML versions from the saved
+  answer and quotation.
 - `DELETE /api/email/drafts?id=ID&revision=REVISION` removes that exact saved
   version. It does not delete a newer revision from another editor.
 

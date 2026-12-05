@@ -19,7 +19,10 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     state.messages.INBOX = Array.from({length: count}, (_, i) => message(i + 1));
     state.messages.Projects = [message(51, 'Projects')];
     const html = state.messages.INBOX.find(item => item.uid === 7);
-    if (html) html.body = '<html><body><p>Synthetic HTML message</p><img alt="Synthetic inline image" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="></body></html>';
+    if (html) {
+      html.htmlBody = '<html><body><p>Synthetic HTML message</p><img alt="Synthetic inline image" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="></body></html>';
+      html.bodyIsHTML = false; // A multipart message also has a readable plain part.
+    }
     page.on('pageerror', error => errors.push(error.message));
     const prefs = createPreferencesBackend({origin: 'http://mail-refresh.invalid'});
     await context.route('**/*', async route => {
@@ -147,7 +150,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
         await f.page.locator('.mrow[data-uid="8"] .mail-select-message').check();
         f.state.uidValidity = 11; f.state.sequence++;
         const reused = f.state.messages.INBOX.find(item => item.uid === 7);
-        reused.subject = 'Replacement message with reused UID'; reused.body = 'This belongs to the new UID namespace.';
+        reused.subject = 'Replacement message with reused UID'; reused.body = 'This belongs to the new UID namespace.';delete reused.htmlBody;reused.bodyIsHTML=false;
         await f.page.evaluate(() => checkMailUpdates());
         await f.page.waitForFunction(() => !mailPollRunning && !mailListLoading);
         assert.equal(await f.page.evaluate(() => current), null, 'A reset left the old UID open as if it belonged to the replacement namespace');

@@ -1160,15 +1160,20 @@ function appendToolResult(msg) {
     el.classList.remove('running', 'approval')
     el.textContent = msg.output || '(no output)'
     if (msg.output?.startsWith('ERROR')) el.classList.add('error')
-    if (msg.images && msg.images.length > 0) {
+    if (msg.images?.length || msg.image_urls?.length) {
       const toolBlock = el.closest('.tool-block')
       if (toolBlock) {
         const imgContainer = document.createElement('div')
         imgContainer.className = 'tool-block-images'
-        msg.images.forEach(b64 => {
+        const sources = [...(msg.images || []).map(b64 => 'data:image/jpeg;base64,' + b64),
+          ...(msg.image_urls || []).filter(url => {
+            if (typeof url !== 'string' || !url.startsWith('/api/chat/attachment?')) return false
+            try { return new URL(url, location.href).origin === location.origin } catch { return false }
+          })]
+        sources.forEach(src => {
           const img = document.createElement('img')
-          img.src = 'data:image/jpeg;base64,' + b64
-          img.alt = 'page image'
+          img.src = src
+          img.alt = 'Tool image'
           imgContainer.appendChild(img)
         })
         toolBlock.appendChild(imgContainer)

@@ -65,6 +65,8 @@ window.PrismMailSelection = (() => {
     const bar = mount(); if (!bar) return;
     bar.hidden = !state.order.length && !state.running && !state.report;
     const all = bar.querySelector('.mail-select-page input'), count = state.selected.size;
+    bar.classList.toggle('has-selection', count > 0);
+    document.getElementById('mlist')?.classList.toggle('mail-selecting', count > 0);
     all.checked = state.order.length > 0 && count === state.order.length;
     all.indeterminate = count > 0 && count < state.order.length;
     all.disabled = !state.order.length || !!sourceBusy() || state.choosing;

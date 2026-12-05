@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"prism/internal/mcp"
 )
@@ -38,26 +39,32 @@ func (s *Server) handleMCPServers(w http.ResponseWriter, r *http.Request) {
 		if servers == nil {
 			servers = []mcp.ServerConfig{}
 		}
-		json.NewEncoder(w).Encode(map[string]interface{}{"servers": servers})
+		json.NewEncoder(w).Encode(map[string]interface{}{"servers": servers,
+			"capabilities": map[string]bool{"conversationScope": true}})
 
 	case "POST":
 		var body struct {
-			Name       string `json:"name"`
-			URL        string `json:"url"`
-			AuthSecret string `json:"authSecret"`
+			Name            string   `json:"name"`
+			URL             string   `json:"url"`
+			AuthSecret      string   `json:"authSecret"`
+			AllowedSessions []string `json:"allowedSessions"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" || body.URL == "" {
 			http.Error(w, "name and url required", 400)
 			return
 		}
-		tools, err := s.mcpMgr.Connect(r.Context(), scope, body.Name, body.URL, body.AuthSecret)
+		if !validMCPAllowedSessions(body.AllowedSessions) {
+			http.Error(w, "allowedSessions must contain at most 4096 nonempty conversation IDs of at most 512 bytes, without control characters", http.StatusBadRequest)
+			return
+		}
+		tools, err := s.mcpMgr.ConnectForSessions(r.Context(), scope, body.Name, body.URL, body.AuthSecret, body.AllowedSessions)
 		if err != nil {
 			// The server wants OAuth: run discovery + registration and hand the UI a
 			// consent URL to open, instead of failing.
 			var needAuth *mcp.OAuthRequiredError
 			if errors.As(err, &needAuth) {
 				redirectURI := externalBase(r) + "/api/oauth/mcp/callback"
-				authURL, state, serr := s.mcpMgr.StartOAuth(r.Context(), scope, body.Name, body.URL, needAuth.ResourceMetadata, redirectURI)
+				authURL, state, serr := s.mcpMgr.StartOAuthForSessions(r.Context(), scope, body.Name, body.URL, needAuth.ResourceMetadata, redirectURI, body.AllowedSessions)
 				if serr != nil {
 					http.Error(w, "oauth setup: "+serr.Error(), 500)
 					return
@@ -78,6 +85,18 @@ func (s *Server) handleMCPServers(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", 405)
 	}
+}
+
+func validMCPAllowedSessions(sessions []string) bool {
+	if len(sessions) > 4096 {
+		return false
+	}
+	for _, session := range sessions {
+		if session == "" || len(session) > 512 || strings.IndexFunc(session, unicode.IsControl) >= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // handleMCPServerByID manages a server in the single-owner MCP registry.
@@ -171,7 +190,7 @@ func (s *Server) broadcastMCP(sessionID string) {
 				continue
 			}
 		}
-		servers, err := s.mcpMgr.List(context.Background(), scope)
+		servers, err := s.mcpMgr.ListForSession(context.Background(), scope, c.sessionID)
 		if err != nil {
 			continue
 		}

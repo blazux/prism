@@ -11,6 +11,8 @@
 <script src="/modal.js"></script>
 <script src="/editor-bridge.js"></script>
 <script src="/object-links.js"></script>
+<script src="/vendor/purify.min.js"></script>
+<script src="/apps/email-quote.js"></script>
 <script>
   addEventListener('message', e => {
     if (e.data && e.data.type === 'prism-theme' && e.data.vars) {
@@ -129,6 +131,11 @@
         <label class="compose-field"><span>Bcc</span><input id="c-bcc" placeholder="Hidden recipients" aria-label="Bcc recipients"></label>
         <label class="compose-field"><span>Subject</span><input id="c-subject" placeholder="Add a subject" aria-label="Subject"></label>
         <textarea id="c-body" aria-label="Message" placeholder="Write your message…"></textarea>
+        <section id="c-quote" class="compose-quote" hidden>
+          <hr id="c-quote-separator">
+          <div class="compose-quote-heading"><span>Original message</span><button type="button" id="remove-quote" class="text-btn" onclick="removeComposeQuote()">Remove original</button></div>
+          <iframe id="c-quote-frame" title="Original message included in this draft" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe>
+        </section>
         <div id="c-atts" class="c-atts"></div>
         <div class="draft-save-line"><span id="c-status" role="status" aria-live="polite"></span><button class="text-btn" id="draft-save-copy" onclick="saveDraftCopy()" hidden>Save as new draft</button><button class="text-btn" id="forward-retry" onclick="retryForwardAttachments()" hidden>Retry attachments</button><button class="text-btn" id="forward-skip" onclick="continueWithoutForwardAttachments()" hidden>Continue without original attachments</button></div>
         <div class="err" id="c-err"></div>
@@ -466,13 +473,13 @@ async function openMessage(uid) {
         ${current.attachments && current.attachments.length ? `<div class="ratts">${current.attachments.map((a, i) => `<a class="att-chip" href="/api/email/attachment?folder=${encodeURIComponent(folder)}&uid=${current.uid}&i=${i}${mailAccountQuery()}" download="${esc(a.filename)}" title="${esc(a.filename)} — ${fmtSize(a.size)}">📎 ${esc(a.filename)}<span class="att-sz">${fmtSize(a.size)}</span></a>`).join('')}</div>` : ''}
       </div>`;
     updateTriageUI();
-    const raw = current.body || '';
-    if (looksHTML(raw)) {
+    const raw = current.body || '', originalHTML = PrismEmailQuote.html(current);
+    if (originalHTML) {
       // Render untrusted HTML in a locked-down sandbox: no scripts, no same-origin.
       const frame = document.createElement('iframe');
       frame.className = 'rhtml';
       frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
-      frame.srcdoc = emailHTMLWithExternalLinks(raw);
+      frame.srcdoc = emailHTMLWithExternalLinks(originalHTML);
       reading.appendChild(frame);
     } else {
       const div = document.createElement('div');
@@ -485,8 +492,7 @@ async function openMessage(uid) {
 
 // ── AI features (in-app, one-shot via /api/ai/assist) ────────────────────────
 function emailPlain() {
-  const raw = current.body || '';
-  const text = looksHTML(raw) ? stripHtml(raw) : raw;
+  const text = PrismEmailQuote.text(current);
   return `From: ${current.from}\nSubject: ${current.subject}\n\n${text}`.slice(0, 6000);
 }
 async function assist(task, text, instruction) {
@@ -515,7 +521,7 @@ async function aiReply() {
   if (!current) return;
   const original = current;
   replyUid = current.uid;
-  openCompose('AI reply draft', replyAddress(current), reSubject(current.subject), quotedReply(original, 'Drafting…'));
+  openCompose('AI reply draft', replyAddress(current), reSubject(current.subject), composeReplyBody('Drafting…'),folder,'','',false,PrismEmailQuote.fromMessage(original));
   const generation = composeGeneration;
   const ta = document.getElementById('c-body');
   const snapshot = () => JSON.stringify(['c-to','c-cc','c-bcc','c-subject','c-body'].map(id => document.getElementById(id).value));
@@ -523,9 +529,9 @@ async function aiReply() {
   const active = () => generation === composeGeneration && snapshot() === initialDraft;
   try {
     const draft = await assist('email_reply', emailPlain());
-    if (active()) { ta.value = quotedReply(original, draft); publishMailContext(); scheduleDraftSave(); }
+    if (active()) { ta.value = composeReplyBody(draft); publishMailContext(); scheduleDraftSave(); }
   } catch (e) {
-    if (active()) { ta.value = quotedReply(original); document.getElementById('c-err').textContent = 'Draft failed: ' + e.message; publishMailContext(); scheduleDraftSave(); }
+    if (active()) { ta.value = composeReplyBody(); document.getElementById('c-err').textContent = 'Draft failed: ' + e.message; publishMailContext(); scheduleDraftSave(); }
   }
 }
 
@@ -593,16 +599,13 @@ function replyAddress(message) {
   const value=message.replyTo;
   return typeof value==='string'&&value.trim()&&!/[\r\n\0]/.test(value)?value.trim():(message.from||'');
 }
-function quotedReply(message, answer='') {
-  const body = looksHTML(message.body) ? stripHtml(message.body) : (message.body || '');
-  const date = new Date(message.date);
-  const when = Number.isFinite(date.getTime()) ? 'On '+date.toLocaleString() : 'In the original message';
-  return answer+signatureText()+'\n\n'+when+', '+(message.from || 'the sender')+' wrote:\n'+body.replace(/\r\n?/g,'\n').split('\n').map(line=>'> '+line).join('\n');
+function composeReplyBody(answer='') {
+  return answer+signatureText();
 }
 function reply() {
   if (!current) return;
   replyUid = current.uid;
-  openCompose('Reply', replyAddress(current), reSubject(current.subject), quotedReply(current));
+  openCompose('Reply', replyAddress(current), reSubject(current.subject), composeReplyBody(),folder,'','',false,PrismEmailQuote.fromMessage(current));
 }
 function replyAll() {
   if (!current) return;
@@ -613,23 +616,21 @@ function replyAll() {
   const unique = value => addressList(value).filter(address=>{const key=address.toLowerCase();if(seen.has(key))return false;seen.add(key);return true;}).join(', ');
   const to = unique([replyAddress(current),current.to].filter(Boolean).join(', '));
   const cc = unique(current.cc || '');
-  openCompose('Reply all', to, reSubject(current.subject), quotedReply(current), folder, cc);
+  openCompose('Reply all', to, reSubject(current.subject), composeReplyBody(), folder, cc,'',false,PrismEmailQuote.fromMessage(current));
 }
 async function forward() {
   if (!current||document.getElementById('overlay').classList.contains('open')) return;
   const original=current,sourceFolder=folder,sourceAccount=typeof mailAccount==='string'?mailAccount:'';
   replyUid = 0;  // a forward is a new message, not threaded
   const sub = /^fwd?:/i.test(original.subject || '') ? original.subject : 'Fwd: ' + (original.subject || '');
-  const body = looksHTML(original.body) ? stripHtml(original.body) : (original.body || '');
-  const quoted = `\n\n---------- Forwarded message ----------\nFrom: ${original.from}\nDate: ${new Date(original.date).toLocaleString()}\nSubject: ${original.subject}\nTo: ${original.to || ''}\n\n${body}`;
-  openCompose('Forward', '', sub, signatureText()+quoted,sourceFolder);
+  openCompose('Forward', '', sub, signatureText(),sourceFolder,'','',false,PrismEmailQuote.fromMessage(original));
   return startForwardAttachments(original,sourceFolder,sourceAccount);
 }
 let replyFolder="INBOX";
 let composeSnapshot='', sendingMail=false;
 let composeGeneration = 0;
 let composeAtts = []; // File objects to attach
-function openCompose(title, to, subject, body, sourceFolder=folder, cc='', bcc='', restored=false) {
+function openCompose(title, to, subject, body, sourceFolder=folder, cc='', bcc='', restored=false, quote={}) {
   resetForwardAttachments();
   composeGeneration++;
   replyFolder=sourceFolder;
@@ -639,6 +640,8 @@ function openCompose(title, to, subject, body, sourceFolder=folder, cc='', bcc='
   document.getElementById('c-bcc').value = bcc || '';
   document.getElementById('c-subject').value = subject || '';
   document.getElementById('c-body').value = body || '';
+  composeQuoteText=quote.text||'';composeQuoteHTML=quote.html||'';
+  renderComposeQuote();
   document.getElementById('c-err').textContent = '';
   composeAtts = []; renderComposeAtts();
   composeSnapshot=JSON.stringify([to||'',cc||'',bcc||'',subject||'',body||'']);
@@ -648,6 +651,24 @@ function openCompose(title, to, subject, body, sourceFolder=folder, cc='', bcc='
   resetDraftState();
   publishMailContext();
   if(!restored)scheduleDraftSave();
+}
+function renderComposeQuote() {
+  const section=document.getElementById('c-quote');if(!section)return;
+  const included=!!(composeQuoteText||composeQuoteHTML);section.hidden=!included;
+  const frame=document.getElementById('c-quote-frame');
+  if(frame){
+    if(included){
+      const source=PrismEmailQuote.preview(composeQuoteHTML,composeQuoteText);
+      if(frame.getAttribute('srcdoc')!==source){
+        const next=frame.cloneNode(false);next.srcdoc=source;frame.replaceWith(next);
+      }
+    }else frame.removeAttribute('srcdoc');
+  }
+  const remove=document.getElementById('remove-quote');if(remove)remove.disabled=sendingMail||!!draftState?.blocked;
+}
+function removeComposeQuote() {
+  if(sendingMail||draftState?.blocked)return;
+  composeQuoteText='';composeQuoteHTML='';renderComposeQuote();scheduleDraftSave();publishMailContext();
 }
 function renderComposeAtts() {
   const host = document.getElementById('c-atts');
@@ -739,16 +760,16 @@ async function openMailComposer(args, expiresAt) {
   check();
   if(!message||message.uid!==uid)throw Error('The original message could not be loaded; no draft was opened.');
   replyUid=uid;
-  openCompose('Reply',replyAddress(message),reSubject(message.subject),quotedReply(message),sourceFolder);
+  openCompose('Reply',replyAddress(message),reSubject(message.subject),composeReplyBody(),sourceFolder,'','',false,PrismEmailQuote.fromMessage(message));
 }
 const mailEditor = PrismEditor.connect({
   fields:['to','cc','bcc','subject','body'],
   open:openMailComposer,
   read:() => {
     if (!document.getElementById('overlay').classList.contains('open')) return null;
-    return {app:'email',id:String(composeGeneration),to:document.getElementById('c-to').value,cc:document.getElementById('c-cc').value,bcc:document.getElementById('c-bcc').value,subject:document.getElementById('c-subject').value,body:document.getElementById('c-body').value,reply_to:replyUid?{folder:replyFolder,uid:replyUid}:null,attachments:composeAtts.map(f=>({name:f.name,size:f.size})),readonly:sendingMail||!!draftState?.blocked};
+    return {app:'email',id:String(composeGeneration),to:document.getElementById('c-to').value,cc:document.getElementById('c-cc').value,bcc:document.getElementById('c-bcc').value,subject:document.getElementById('c-subject').value,body:document.getElementById('c-body').value,original_included:!!(composeQuoteText||composeQuoteHTML),reply_to:replyUid?{folder:replyFolder,uid:replyUid}:null,attachments:composeAtts.map(f=>({name:f.name,size:f.size})),readonly:sendingMail||!!draftState?.blocked};
   },
-  context:s => `Editing ${s.reply_to?'a reply':'a new email'} in the composer (not sent). To: ${s.to || '(empty)'}. Subject: ${s.subject || '(empty)'}.${s.reply_to?' Original message: '+JSON.stringify(s.reply_to)+'.':''}`,
+  context:s => `Editing ${s.reply_to?'a reply':'a new email'} in the composer (not sent). To: ${s.to || '(empty)'}. Subject: ${s.subject || '(empty)'}.${s.reply_to?' Original message: '+JSON.stringify(s.reply_to)+'.':''}${s.original_included?' The original message is included automatically below the editable answer.':''}`,
   idleContext:() => current ? `Reading email UID ${current.uid}, folder ${folder}, subject ${current.subject}.` : `Viewing email folder ${folder}.`,
   update:async patch => { for (const [key,value] of Object.entries(patch)) document.getElementById('c-'+key).value=value; scheduleDraftSave(); await flushDraft(); }
 });
@@ -765,7 +786,7 @@ async function doSend() {
   if(forwardAttachmentsBlocked()){error.textContent='Load all original attachments before sending. Use Retry attachments if a download failed.';return;}
   error.textContent='';
   if(![values.to,values.cc,values.bcc].some(s=>s.trim())){error.textContent='Add a recipient.';document.getElementById('c-to').focus();return;}
-  if(!values.body.trim()){error.textContent='Message is empty.';return;}
+  if(!values.body.trim()&&!composeQuoteText.trim()&&!composeQuoteHTML.trim()){error.textContent='Message is empty.';return;}
   sendingMail=true;setComposerDisabled(true);publishMailContext();
   const button=document.getElementById('send-mail');button.textContent='Saving…';
   try{

@@ -63,7 +63,8 @@ func (c Config) from() string {
 }
 
 type Message struct {
-	BodyIsHTML  bool         `json:"-"` // MIME format, used only for agent-readable conversion.
+	BodyIsHTML  bool         `json:"bodyIsHTML,omitempty"` // Body contains HTML only when no plain alternative exists.
+	HTMLBody    string       `json:"htmlBody,omitempty"`   // Original HTML alternative, independent of the preferred text body.
 	Folder      string       `json:"folder"`
 	UID         uint32       `json:"uid"`
 	Subject     string       `json:"subject"`
@@ -365,7 +366,7 @@ func (c Config) Read(uid uint32) (Message, error) {
 	m := toMessage(msgs[0])
 	m.Folder = c.mailbox()
 	if raw := msgs[0].FindBodySection(&imap.FetchItemBodySection{}); raw != nil {
-		m.Body, m.Attachments, m.BodyIsHTML = parseBodyContent(raw)
+		m.Body, m.Attachments, m.BodyIsHTML, m.HTMLBody = parseBodyAlternatives(raw)
 	}
 	return m, nil
 }
@@ -537,12 +538,17 @@ func parseBody(raw []byte) (string, []Attachment) {
 }
 
 func parseBodyContent(raw []byte) (string, []Attachment, bool) {
+	body, attachments, isHTML, _ := parseBodyAlternatives(raw)
+	return body, attachments, isHTML
+}
+
+func parseBodyAlternatives(raw []byte) (string, []Attachment, bool, string) {
 	mr, err := gomail.CreateReader(bytes.NewReader(raw))
 	if err != nil && !usablePart(err) {
-		return string(raw), nil, false
+		return string(raw), nil, false, ""
 	}
 	if mr == nil {
-		return string(raw), nil, false
+		return string(raw), nil, false, ""
 	}
 	var text, htmlFallback strings.Builder
 	var atts []Attachment
@@ -578,12 +584,12 @@ func parseBodyContent(raw []byte) (string, []Attachment, bool) {
 		}
 	}
 	if text.Len() > 0 {
-		return text.String(), atts, false
+		return text.String(), atts, false, htmlFallback.String()
 	}
 	if htmlFallback.Len() > 0 {
-		return htmlFallback.String(), atts, true
+		return htmlFallback.String(), atts, true, htmlFallback.String()
 	}
-	return string(raw), atts, false
+	return string(raw), atts, false, ""
 }
 
 // ─── SMTP ─────────────────────────────────────────────────────────────────────
@@ -633,6 +639,10 @@ func recipientList(value string) ([]*stdmail.Address, error) {
 // prepareMessage keeps envelope recipients separate from visible MIME headers.
 // In particular, blind-copy recipients must never appear in message headers.
 func (c Config) prepareMessage(to, cc, bcc, subject, body, inReplyTo string, atts []OutAttachment) (string, []string, []byte, error) {
+	return c.prepareMessageContent(to, cc, bcc, subject, body, "", inReplyTo, atts)
+}
+
+func (c Config) prepareMessageContent(to, cc, bcc, subject, body, htmlBody, inReplyTo string, atts []OutAttachment) (string, []string, []byte, error) {
 	if strings.ContainsAny(c.from(), "\r\n\x00") {
 		return "", nil, nil, fmt.Errorf("invalid sender address")
 	}
@@ -683,7 +693,11 @@ func (c Config) prepareMessage(to, cc, bcc, subject, body, inReplyTo string, att
 		fmt.Fprintf(&msg, "In-Reply-To: %s\r\nReferences: %s\r\n", inReplyTo, inReplyTo)
 	}
 	msg.WriteString("MIME-Version: 1.0\r\n")
-	if len(atts) == 0 {
+	if htmlBody != "" {
+		if err := writeAlternativeMessage(&msg, body, htmlBody, atts); err != nil {
+			return "", nil, nil, err
+		}
+	} else if len(atts) == 0 {
 		msg.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
 		msg.WriteString(body)
 	} else {
@@ -722,6 +736,10 @@ func (c Config) SendTo(to, cc, bcc, subject, body, inReplyTo string, atts []OutA
 	if err != nil {
 		return err
 	}
+	return c.sendPrepared(from, rcpts, msg)
+}
+
+func (c Config) sendPrepared(from string, rcpts []string, msg []byte) error {
 	port := c.SMTPPort
 	if port == 0 {
 		port = 587
