@@ -425,7 +425,7 @@ func (c *Client) Chat(ctx context.Context, req ollama.ChatRequest, out chan<- ol
 	payload := chatRequest{
 		StreamOptions: map[string]bool{"include_usage": true},
 		Model:         req.Model,
-		Messages:      buildMessages(req.Messages),
+		Messages:      projectImages(buildMessages(req.Messages), c.getImageLimit(req.Model)),
 		Stream:        true,
 		Temperature:   req.Options.Temperature,
 		MaxTokens:     req.Options.NumPredict,
@@ -480,22 +480,37 @@ func (c *Client) Chat(ctx context.Context, req ollama.ChatRequest, out chan<- ol
 		out <- ollama.StreamEvent{Err: fmt.Errorf("http: %w", err)}
 		return
 	}
-	// Some compatible servers reject stream_options. Retry only an explicit
-	// unsupported-parameter response, before generation has started.
-	if resp.StatusCode == 400 || resp.StatusCode == 422 {
+	// Compatible servers may disclose an image cap only when rejecting a prompt.
+	// Adapt the outgoing copy and retry once, before reading any generated token.
+	// This cannot repeat a tool action or alter the archived conversation. The
+	// stream_options fallback can happen in either order with that rejection.
+	imageRetried := false
+	for resp.StatusCode == 400 || resp.StatusCode == 422 {
 		rejected, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
 		message := strings.ToLower(string(rejected))
-		if readErr == nil && strings.Contains(message, "stream_options") && (strings.Contains(message, "unsupported") || strings.Contains(message, "unknown") || strings.Contains(message, "extra") || strings.Contains(message, "unrecognized")) {
+		limit, hasImageLimit := parseImageLimit(rejected)
+		if readErr == nil && !imageRetried && hasImageLimit && countImages(payload.Messages) > limit {
+			before := countImages(payload.Messages)
+			payload.Messages = projectImages(buildMessages(req.Messages), limit)
+			c.setImageLimit(req.Model, limit)
+			imageRetried = true
+			log.Printf("[openai] model=%q image_limit=%d: retrying with %d of %d images", req.Model, limit, countImages(payload.Messages), before)
+		} else if readErr == nil && payload.StreamOptions != nil && strings.Contains(message, "stream_options") && (strings.Contains(message, "unsupported") || strings.Contains(message, "unknown") || strings.Contains(message, "extra") || strings.Contains(message, "unrecognized")) {
 			payload.StreamOptions = nil
-			body, _ = json.Marshal(payload)
-			resp, err = c.postChatWithRetry(ctx, body)
-			if err != nil {
-				out <- ollama.StreamEvent{Err: err}
-				return
-			}
 		} else {
 			resp.Body = io.NopCloser(bytes.NewReader(rejected))
+			break
+		}
+		body, err = json.Marshal(payload)
+		if err != nil {
+			out <- ollama.StreamEvent{Err: fmt.Errorf("marshal: %w", err)}
+			return
+		}
+		resp, err = c.postChatWithRetry(ctx, body)
+		if err != nil {
+			out <- ollama.StreamEvent{Err: err}
+			return
 		}
 	}
 	defer resp.Body.Close()
