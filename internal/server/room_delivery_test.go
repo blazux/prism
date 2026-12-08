@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -100,12 +102,24 @@ func TestRoomWebSocketAdmissionReplaysWithoutAgentDuplicate(t *testing.T) {
 	if err := ms.AddGroupMember(ctx, g.ID, u.ID, memory.GroupRoleMember); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{memStore: ms, rooms: newRoomHub()}
+	// Give Shutdown its own connection pool; the database fixture still owns
+	// ms and removes the shared schema after this server has drained.
+	serverStore, err := memory.NewStore(ctx, dsn, bytes.Repeat([]byte{5}, 32), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{memStore: serverStore, rooms: newRoomHub()}
 	// Keep model work queued: these tests exercise admission only.
 	s.rooms.queues[g.ID] = []func(){}
-	t.Cleanup(func() { s.life.workers.Wait() })
-	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.handleRoomWS(w, withUser(r, u)) }))
-	defer h.Close()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.Shutdown(ctx); err != nil {
+			t.Errorf("room fixture shutdown: %v", err)
+		}
+	})
+	h := httptest.NewServer(s.lifecycleHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.handleRoomWS(w, withUser(r, u)) })))
+	t.Cleanup(h.Close)
 	connect := func() *websocket.Conn {
 		t.Helper()
 		c, _, err := websocket.DefaultDialer.Dial(strings.Replace(h.URL, "http", "ws", 1)+fmt.Sprintf("/wsroom?group=%d", g.ID), nil)
