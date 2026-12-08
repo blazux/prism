@@ -6,6 +6,31 @@ startup. A restart interrupts active agent tasks; let them finish first.
 Review the requirements below before recreating services, particularly when
 using a custom reverse proxy or execution image.
 
+## Upgrading to 1.2
+
+When upgrading from 1.1, keep your current installation mode, Compose options,
+widget origin, encryption key and persistent volumes. No additional environment
+variable is required. Back up PostgreSQL, workspace files, the server-private
+volume and deployment configuration, and let active agent tasks finish.
+
+For the standard published CPU installation, run from the repository root:
+
+```sh
+git pull --ff-only
+docker compose pull
+docker compose up -d --no-build
+```
+
+Keep any existing `-p`, `-f`, `--env-file` and profile options. Update both the
+server and execution workspace images. Rebuild custom execution images from
+the current Dockerfiles; NVIDIA workspaces remain local builds. Database
+migrations run automatically at startup. Do not remove volumes to update.
+
+Reload open Prism pages after startup. Use your original browser for the
+preference migration below. Existing conversations, widgets and files remain on
+their persistent volumes. If upgrading from a version older than 1.1, also
+follow the [widget connection requirements](#widget-connection).
+
 ## Browser preference migration
 
 Appearance settings, custom themes, workspace icons, pinned notes, the calendar

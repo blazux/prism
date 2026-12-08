@@ -4,7 +4,7 @@
 
 *Also known as: Probably Runs Interesting Stuff Magically*
 
-**[Get started](#quick-start)** · **[See it in action](#see-it-in-action)** · **[Documentation](https://www.thelastserver.com/docs/installation/)** · [1.1 release notes](docs/releases/v1.1.0.md)
+**[Get started](#quick-start)** · **[See it in action](#see-it-in-action)** · **[Documentation](https://www.thelastserver.com/docs/installation/)** · [1.2 release notes](docs/releases/v1.2.0.md)
 
 **A self-hosted assistant that uses your apps, writes code, automates work and builds the missing interface.**
 
