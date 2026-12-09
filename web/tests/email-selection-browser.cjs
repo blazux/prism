@@ -11,8 +11,8 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 20));
     for (const width of [1280, 390]) {
       const touch = width < 760;
       const context = await browser.newContext({viewport: {width, height: 900}, hasTouch: touch, isMobile: touch}), page = await context.newPage();
-      const errors = [], writes = [], waiting = [], messages = {INBOX: [], Projects: []};
-      let account = 'synthetic-mailbox-A', hold = false, active = 0, maximum = 0, reads = 0;
+      const errors = [], writes = [], waiting = [], listWaiting = [], messages = {INBOX: [], Projects: []};
+      let account = 'synthetic-mailbox-A', hold = false, holdList = false, active = 0, maximum = 0, reads = 0;
       for (const [folder, ids] of Object.entries({INBOX: Array.from({length: 12}, (_, i) => i + 1), Projects: [51,52]})) {
         messages[folder] = ids.map(uid => ({folder, uid, from: 'Sender <sender@example.test>', to: 'owner@example.test',
           subject: 'Synthetic message ' + uid, date: '2026-11-26T12:00:00Z', seen: false, body: 'Synthetic body ' + uid}));
@@ -29,6 +29,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 20));
         if (url.pathname === '/api/email/tags') return reply({});
         if (url.pathname === '/api/email/drafts') return reply({drafts: []});
         if (url.pathname === '/api/email/list') {
+          if (holdList) await new Promise(resolve => listWaiting.push(resolve));
           const all = messages[source] || [], unread = ['true','1'].includes(url.searchParams.get('unread'));
           const filtered = unread ? all.filter(message => !message.seen) : all;
           const offset = Number(url.searchParams.get('offset') || 0), limit = Number(url.searchParams.get('limit') || 60);
@@ -182,10 +183,57 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 20));
         await page.waitForFunction(() => !PrismMailSelection.busy());
         assert(writes.length - before <= 3, 'A changed mailbox did not stop the remaining queue');
         assert.deepEqual(messages.INBOX.map(message => [message.uid, message.seen]), previousSeen, 'An old selection changed the new mailbox');
+
+        // A single-message move acknowledges progress immediately, but only
+        // removes the row and announces success after the mail server replies.
+        await page.waitForFunction(() => !mailListLoading);
+        await page.evaluate(() => PrismMailSelection.clear());
+        const markedRead = page.waitForResponse(response => new URL(response.url()).pathname === '/api/email/markseen');
+        await page.locator('.mrow[data-uid="12"]').click();
+        await markedRead;
+        const trash = page.getByRole('button', {name: 'Move to Trash', exact: true});
+        await trash.waitFor();
+        hold = true; holdList = true;
+        const beforeTrash = writes.filter(write => write.action === 'trash').length;
+        await trash.click();
+        while (!waiting.length) await tick();
+        assert.equal(await trash.isDisabled(), true);
+        assert.match(await trash.textContent(), /Moving to Trash…/);
+        assert.equal(await trash.getAttribute('aria-busy'), 'true');
+        assert.equal(await page.locator('.mrow[data-uid="12"]').getAttribute('aria-busy'), 'true');
+        assert.equal(await page.evaluate(() => current?.uid), 12, 'Pending move hid the message before confirmation');
+        assert.equal(await page.getByRole('status').filter({hasText: /^Message moved to Trash\.$/}).count(), 0);
+        await trash.evaluate(button => button.click());
+        assert.equal(writes.filter(write => write.action === 'trash').length, beforeTrash + 1);
+        hold = false; waiting.splice(0).forEach(resolve => resolve());
+        await page.getByRole('status').filter({hasText: /^Message moved to Trash\.$/}).waitFor();
+        await page.locator('.mrow[data-uid="12"]').waitFor({state: 'detached'});
+        assert.equal(await page.evaluate(() => current), null);
+        assert.equal(await page.evaluate(() => mailListLoading), true, 'Fixture did not delay the post-move refresh');
+        holdList = false; listWaiting.splice(0).forEach(resolve => resolve());
+        await page.waitForFunction(() => !mailListLoading);
+
+        // Selection Trash shares the reader's floating notification, including
+        // its singular text, and announces nothing until the server confirms.
+        await page.getByRole('status').filter({hasText: /^Message moved to Trash\.$/}).click();
+        await page.locator('.mrow[data-uid="9"] .mail-select-message').check();
+        hold = true;
+        await page.locator('#mail-selection [data-action="trash"]').click();
+        while (!waiting.length) await tick();
+        assert.equal(await page.getByRole('status').filter({hasText: /^Message moved to Trash\.$/}).count(), 0);
+        assert.match(await page.locator('.mail-selection-status').textContent(), /Moving to Trash…/);
+        hold = false; waiting.splice(0).forEach(resolve => resolve());
+        await page.locator('.mrow[data-uid="9"]').waitFor({state: 'detached'});
+        await page.getByRole('status').filter({hasText: /^Message moved to Trash\.$/}).waitFor();
+        await page.waitForFunction(() => !mailListLoading);
+        for (const uid of [10,11]) await page.locator('.mrow[data-uid="'+uid+'"] .mail-select-message').check();
+        await page.locator('#mail-selection [data-action="trash"]').click();
+        await page.getByRole('status').filter({hasText: /^2 messages moved to Trash\.$/}).waitFor();
+        await page.waitForFunction(() => !mailListLoading);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'Selection controls overflow the viewport');
         assert.deepEqual(errors, []);
         console.log('Mail selection ' + width + ': hover/focus/selection visibility, stable layout, keyboard/touch access, partial results, current-reader preservation, bounded concurrency and mailbox guards passed.');
-      } finally { hold = false; waiting.splice(0).forEach(resolve => resolve()); await context.close(); }
+      } finally { hold = false; holdList = false; waiting.splice(0).forEach(resolve => resolve()); listWaiting.splice(0).forEach(resolve => resolve()); await context.close(); }
     }
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

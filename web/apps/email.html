@@ -417,6 +417,7 @@ function renderList() {
     row.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openMessage(m.uid);}};
     l.appendChild(row);
   }
+  globalThis.updateMailActionState?.();
 }
 
 let readingGeneration=0;
@@ -453,9 +454,9 @@ async function openMessage(uid) {
     reading.innerHTML = `
       <div class="reading-toolbar">
         <button class="icon-btn reading-back" onclick="document.getElementById('mail').classList.remove('reading-open')" aria-label="Back to messages">${mailIcon('left')}</button>
-        <button class="btn" onclick="mailAction('archive')">${mailIcon('archive')}<span>Archive</span></button>
-        <button class="btn" onclick="moveMessage()">${mailIcon('folder')}<span>Move</span></button>
-        <button class="icon-btn" onclick="mailAction('trash')" title="Move to Trash" aria-label="Move to Trash">${mailIcon('trash')}</button>
+        <button class="btn" data-mail-action="archive" onclick="mailAction('archive')">${mailIcon('archive')}<span class="mail-action-spinner" aria-hidden="true"></span><span data-mail-label>Archive</span></button>
+        <button class="btn" data-mail-action="move" onclick="moveMessage()">${mailIcon('folder')}<span data-mail-label>Move</span></button>
+        <button class="btn" data-mail-action="trash" onclick="mailAction('trash')" title="Move to Trash" aria-label="Move to Trash">${mailIcon('trash')}<span class="mail-action-spinner" aria-hidden="true"></span><span data-mail-label>Trash</span></button>
         <button class="btn categorize-btn" onclick="triage('message')">Categorize</button>
         <button class="btn" onclick="aiSummarize()">Summarize</button>
         <span class="toolbar-spacer"></span>
@@ -487,6 +488,7 @@ async function openMessage(uid) {
       div.textContent = raw || '(empty)';
       reading.appendChild(div);
     }
+    updateMailActionState();
   } catch(e) {if(readingID===readingGeneration)reading.innerHTML='<div class="mail-err"><p>Could not load message</p><button class="btn" onclick="openMessage('+Number(uid)+')">Try again</button></div>';}
 }
 

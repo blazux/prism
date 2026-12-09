@@ -42,11 +42,67 @@ async function manageFolders(selected=folder){
   catch(e){error.textContent=e.message;}finally{b.disabled=false;}
  };
 }
+function mailTrashFeedback(confirmed,unconfirmed=0,unprocessed=0){
+ const parts=[];
+ if(confirmed)parts.push(confirmed===1?'Message moved to Trash.':confirmed+' messages moved to Trash.');
+ if(unconfirmed)parts.push(unconfirmed+' move'+(unconfirmed===1?'':'s')+' could not be confirmed.');
+ if(unprocessed)parts.push(unprocessed+' message'+(unprocessed===1?'':'s')+' not processed.');
+ return {message:parts.join(' '),kind:unconfirmed||unprocessed?'error':'ok'};
+}
+const mailMessageActions=new Map();
+function mailMessageActionKey(account,source,uid){return JSON.stringify([account,source,uid,mailUIDValidities.get(JSON.stringify([account,source]))||0]);}
+function updateMailActionState(){
+ const job=current&&mailMessageActions.get(mailMessageActionKey(mailAccount,folder,current.uid));
+ for(const button of document.querySelectorAll('.reading-toolbar [data-mail-action]')){
+  const action=button.dataset.mailAction,active=job?.action===action;
+  button.disabled=!!job;button.classList.toggle('mail-action-pending',active);
+  button.setAttribute('aria-busy',String(!!active));
+  const label=button.querySelector('[data-mail-label]');
+  if(label)label.textContent=active?(action==='trash'?'Moving to Trash…':'Archiving…'):({archive:'Archive',trash:'Trash',move:'Move'})[action];
+ }
+ for(const row of document.querySelectorAll('.mrow[data-uid]')){
+  const busy=mailMessageActions.has(mailMessageActionKey(mailAccount,folder,Number(row.dataset.uid)));
+  row.classList.toggle('mail-action-pending',busy);row.setAttribute('aria-busy',String(busy));
+ }
+}
+// Retire confirmed moves before refreshing, and invalidate an older list request
+// so its stale response cannot put the moved rows straight back on screen.
+function confirmMailMoves(items,source,account){
+ if(folder!==source||mailAccount!==account||!items.length)return;
+ const moved=new Set(items.map(item=>item.uid)),removed=messages.filter(message=>moved.has(message.uid));
+ ++mailLoadGeneration;mailListLoading=false;
+ document.getElementById('mlist')?.setAttribute('aria-busy','false');
+ messages=messages.filter(message=>!moved.has(message.uid));
+ if(mailPagination){
+  for(const [key,count] of [['total',removed.length],['folder_total',removed.length],['unread_count',removed.filter(item=>item.seen===false).length]]){
+   if(Number.isFinite(mailPagination[key]))mailPagination[key]=Math.max(0,mailPagination[key]-count);
+  }
+ }
+ if(current&&moved.has(current.uid))resetMailReading();
+ renderList();
+}
 async function mailAction(action,target){
  if(!current)return;
- const uid=current.uid,source=folder,account=mailAccount;
- try{await mailTool(action,{uid,folder:source,account,target});if(folder===source&&mailAccount===account){if(current?.uid===uid)resetMailReading();await refreshMail({preserveReading:true});}notifyBadge();}
- catch(e){PrismAPI.toast(e.message);}
+ const message={uid:current.uid},uid=message.uid,source=folder,account=mailAccount;
+ const key=mailMessageActionKey(account,source,uid);
+ if(mailMessageActions.has(key))return;
+ mailMessageActions.set(key,{action});updateMailActionState();
+ try{await mailTool(action,{uid,folder:source,account,target});}
+ catch(e){PrismAPI.toast(e.message);return;}
+ finally{mailMessageActions.delete(key);updateMailActionState();}
+ const confirmation=action==='trash'?mailTrashFeedback(1).message:'Message archived.';
+ PrismAPI.toast(confirmation,'ok');
+ if(key===mailMessageActionKey(account,source,uid))confirmMailMoves([message],source,account);
+ notifyBadge();
+ if(folder===source&&mailAccount===account){
+  let generation=mailLoadGeneration;
+  const stillCurrent=()=>folder===source&&mailAccount===account&&generation===mailLoadGeneration;
+  const warning=confirmation+' The folder could not be refreshed. Refresh it to update the list.';
+  try{
+   const refresh=refreshMail({preserveReading:true,quiet:true});generation=mailLoadGeneration;
+   if(await refresh===false&&stillCurrent())PrismAPI.toast(warning);
+  }catch(e){if(stillCurrent())PrismAPI.toast(warning);}
+ }
 }
 async function moveMessage(){
  if(!current)return;

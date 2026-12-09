@@ -22,11 +22,28 @@ async function runMailSelectionBatch(snapshot, perform, progress = () => {}, sto
   return result;
 }
 
+const mailSelectionActionNames = {archive: 'Archive', trash: 'Trash', move: 'Move', read: 'Mark read', unread: 'Mark unread'};
+
+function mailSelectionProgressText(snapshot, finished, stopping = false) {
+  const action = stopping ? 'Stopping after the current requests… ' :
+    snapshot.action === 'trash' ? 'Moving to Trash… ' : mailSelectionActionNames[snapshot.action] + ' · ';
+  return action + finished + ' of ' + snapshot.items.length + ' processed in ' + snapshot.folder;
+}
+
+function mailSelectionResultText(snapshot, result) {
+  const count = result.confirmed.length;
+  const confirmed = snapshot.action === 'trash' ? count + ' message' + (count === 1 ? '' : 's') + ' moved to Trash' :
+    count + ' update' + (count === 1 ? '' : 's') + ' confirmed';
+  return snapshot.folder + ': ' + confirmed +
+    (result.unconfirmed.length ? ', ' + result.unconfirmed.length + ' not confirmed' : '') +
+    (result.unprocessed.length ? ', ' + result.unprocessed.length + ' not processed' : '') + '.';
+}
+
 window.PrismMailSelection = (() => {
   const state = {selected: new Set(), visible: new Map(), order: [], folder: '', account: '', generation: 0,
     anchor: null, running: null, choosing: false, report: null};
   let host;
-  const actionNames = {archive: 'Archive', trash: 'Trash', move: 'Move', read: 'Mark read', unread: 'Mark unread'};
+  const actionNames = mailSelectionActionNames;
   const updates = count => count + ' update' + (count === 1 ? '' : 's');
   window.addEventListener?.('beforeunload', event => {
     if (state.running) { event.preventDefault(); event.returnValue = ''; }
@@ -79,8 +96,7 @@ window.PrismMailSelection = (() => {
     clear.disabled = state.choosing || !!sourceBusy();
     const status = bar.querySelector('.mail-selection-status [role="status"]');
     const job = state.running;
-    status.textContent = job ? (job.cancelled ? 'Stopping after the current requests… ' : actionNames[job.snapshot.action] + ' · ') +
-      job.finished + ' of ' + job.snapshot.items.length + ' processed in ' + job.snapshot.folder : state.report?.text || '';
+    status.textContent = job ? mailSelectionProgressText(job.snapshot, job.finished, job.cancelled) : state.report?.text || '';
     bar.querySelector('.mail-selection-status').hidden = !status.textContent;
     const stop = bar.querySelector('.mail-selection-stop'); stop.hidden = !job; stop.disabled = !!job?.cancelled;
     const details = bar.querySelector('.mail-selection-errors'); details.hidden = !state.report?.errors.length;
@@ -167,17 +183,20 @@ window.PrismMailSelection = (() => {
       }
     }, progress => { job.finished = progress.confirmed.length + progress.unconfirmed.length; update(); }, () => job.cancelled);
     state.running = null;
-    if (!job.invalidated && currentScope(snapshot) && mailAccount === snapshot.account && current) {
-      const changed = result.confirmed.some(item => item.uid === current.uid);
-      if (changed && ['archive', 'trash', 'move'].includes(snapshot.action)) resetMailReading();
-      else if (changed) current.seen = snapshot.action === 'read';
+    if (!job.invalidated && currentScope(snapshot) && mailAccount === snapshot.account) {
+      if (['archive', 'trash', 'move'].includes(snapshot.action)) {
+        if (result.confirmed.length) confirmMailMoves(result.confirmed, snapshot.folder, snapshot.account);
+      } else if (current && result.confirmed.some(item => item.uid === current.uid)) current.seen = snapshot.action === 'read';
     }
     if (currentScope(snapshot) && state.generation === snapshot.generation) for (const item of result.confirmed) state.selected.delete(item.uid);
-    state.report = {text: snapshot.folder + ': ' + updates(result.confirmed.length) + ' confirmed' +
-      (result.unconfirmed.length ? ', ' + result.unconfirmed.length + ' not confirmed' : '') +
-      (result.unprocessed.length ? ', ' + result.unprocessed.length + ' not processed' : '') + '.', errors: result.unconfirmed};
+    state.report = {text: mailSelectionResultText(snapshot, result), errors: result.unconfirmed};
     update(); notifyBadge();
-    if (result.unconfirmed.length) PrismAPI.toast(updates(result.unconfirmed.length) + ' could not be confirmed. Check the messages before trying again.');
+    if (snapshot.action === 'trash') {
+      const notice = mailTrashFeedback(result.confirmed.length, result.unconfirmed.length, result.unprocessed.length);
+      if (notice.message) PrismAPI.toast(notice.message, notice.kind);
+    } else if (result.unconfirmed.length) {
+      PrismAPI.toast(updates(result.unconfirmed.length) + ' could not be confirmed. Check the messages before trying again.');
+    }
     if (currentScope(snapshot)) {
       try { await refreshMail({preserveReading: true}); }
       catch (_) { PrismAPI.toast('Changes were processed, but the folder could not be refreshed. Refresh it to check the result.'); }

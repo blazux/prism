@@ -59,6 +59,9 @@
       document.body.appendChild(box);
     }
     const bad = kind !== 'ok';
+    box.setAttribute('role', bad ? 'alert' : 'status');
+    box.setAttribute('aria-live', bad ? 'assertive' : 'polite');
+    box.setAttribute('aria-atomic', 'true');
     box.style.background = bad ? 'var(--danger, #e05252)' : 'var(--accent, #3cb878)';
     box.style.color = '#fff';
     box.textContent = String(message || (bad ? 'Something went wrong.' : 'Done.'));

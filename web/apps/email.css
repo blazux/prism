@@ -66,6 +66,13 @@ button:focus-visible,summary:focus-visible,.mrow:focus-visible{outline:2px solid
 .folder-actions>.btn{font-size:11px;white-space:nowrap;padding:5px 8px}
 .categorize-btn:disabled{opacity:.5;cursor:wait}
 .reading-toolbar{flex-wrap:wrap;gap:6px}
+.reading-toolbar [data-mail-action]:disabled{opacity:.65;cursor:wait}
+.mail-action-spinner{display:none;width:14px;height:14px;flex-shrink:0;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;box-sizing:border-box}
+.mail-action-pending>.mail-action-spinner{display:inline-block;animation:mail-action-spin .8s linear infinite}
+.reading-toolbar .mail-action-pending>.mail-icon{display:none}
+.mrow.mail-action-pending{opacity:.6}
+@keyframes mail-action-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.mail-action-pending>.mail-action-spinner{animation:none}}
 .followup-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 #message-category{display:block;font-size:10px;color:var(--text2);margin-top:6px}
 #message-category:empty{display:none}

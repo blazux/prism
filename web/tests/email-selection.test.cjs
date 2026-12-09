@@ -2,6 +2,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../apps/email-selection.js'), 'utf8');
 function runner() { const context = {window: {}}; vm.runInNewContext(source, context); return context.runMailSelectionBatch; }
+function feedbackFixture() { const context = {window: {}}; vm.runInNewContext(source, context); return context; }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const selection = (length = 7) => ({folder: 'INBOX', account: 'mailbox-one', action: 'archive', items: Array.from({length}, (_, i) => ({uid: i + 1, subject: 'Message ' + (i + 1)}))});
 
@@ -55,4 +56,43 @@ test('selection cannot send duplicate or invalid message identifiers', async () 
   const snapshot = selection(0); snapshot.items = [0,-1,2,2,NaN,7,0x100000000].map(uid => ({uid}));
   const calls = [], result = await runner()(snapshot, async (_, item) => { calls.push(item.uid); });
   assert.deepEqual(calls, [2,7]); assert.equal(result.total, 2);
+});
+
+test('Trash feedback waits for server confirmations and distinguishes uncertain and unprocessed messages', async () => {
+  const f = feedbackFixture(), snapshot = {...selection(5), action: 'trash'};
+  const pending = [], observed = [];
+  let stopping = false;
+  const finished = f.runMailSelectionBatch(snapshot, (_, item) => new Promise((resolve, reject) => {
+    pending.push({item, resolve, reject});
+  }), result => observed.push({
+    progress: f.mailSelectionProgressText(snapshot, result.confirmed.length + result.unconfirmed.length, stopping),
+    report: f.mailSelectionResultText(snapshot, result),
+  }), () => stopping);
+  assert.equal(pending.length, 3);
+  assert.equal(f.mailSelectionProgressText(snapshot, 0), 'Moving to Trash… 0 of 5 processed in INBOX');
+  assert.equal(observed.length, 0, 'Unacknowledged requests must not be reported as completed moves');
+  stopping = true;
+  pending[0].resolve();
+  await tick();
+  assert.deepEqual(observed, [{
+    progress: 'Stopping after the current requests… 1 of 5 processed in INBOX',
+    report: 'INBOX: 1 message moved to Trash.',
+  }]);
+  pending[1].reject(Error('Connection lost after request submission'));
+  pending[2].resolve();
+  const result = await finished;
+  assert.equal(f.mailSelectionResultText(snapshot, result), 'INBOX: 2 messages moved to Trash, 1 not confirmed, 2 not processed.');
+  assert.equal(result.unconfirmed[0].error.message, 'Connection lost after request submission');
+  assert.deepEqual(Array.from(result.unprocessed, item => item.uid), [4,5]);
+  assert.match(observed.at(-1).progress, /3 of 5 processed/);
+  assert.doesNotMatch(observed.at(-1).report, /3 messages moved/);
+});
+
+test('Trash reports use singular and zero confirmations without claiming an uncertain move succeeded', async () => {
+  const f = feedbackFixture(), snapshot = {...selection(1), action: 'trash'};
+  const confirmed = await f.runMailSelectionBatch(snapshot, async () => {});
+  assert.equal(f.mailSelectionResultText(snapshot, confirmed), 'INBOX: 1 message moved to Trash.');
+  const uncertain = await f.runMailSelectionBatch(snapshot, async () => { throw Error('Outcome unknown'); });
+  assert.equal(f.mailSelectionResultText(snapshot, uncertain), 'INBOX: 0 messages moved to Trash, 1 not confirmed.');
+  assert.equal(f.mailSelectionResultText(selection(1), confirmed), 'INBOX: 1 update confirmed.');
 });

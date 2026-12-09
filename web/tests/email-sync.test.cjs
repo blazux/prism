@@ -2,6 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 const fs=require('node:fs'),path=require('node:path');
 const sync=fs.readFileSync(path.join(__dirname,'../apps/email-sync.js'),'utf8');
 const selection=fs.readFileSync(path.join(__dirname,'../apps/email-selection.js'),'utf8');
+const management=fs.readFileSync(path.join(__dirname,'../apps/email-manage.js'),'utf8');
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject};};
 const status=(folder='INBOX',account='A',validity=1,extra={})=>({folder,account,uid_validity:validity,uid_next:8,messages:1,unread:1,highest_modseq:'1',...extra});
 function fixture(){
@@ -61,13 +62,15 @@ test('a STATUS for another folder cannot invalidate the active UID namespace',as
  await f.load(status('INBOX','A',2));assert.equal(f.run('current'),null);assert.equal(f.state.invalidations,1);
 });
 function batchFixture(){
- const pending=[],calls=[];
+ const pending=[],calls=[],moves=[],events=[],toasts=[];
  const ctx=vm.createContext({window:{},document:{querySelector:()=>null,createElement:()=>({setAttribute(){}})},folder:'INBOX',mailAccount:'A',current:null,readingGeneration:0,resetMailReading(){ctx.current=null;ctx.readingGeneration++;},
-  mailTool:(_,args)=>{calls.push(args.uid);const d=deferred();pending.push(d);return d.promise;},notifyBadge(){},refreshMail:async()=>{},PrismAPI:{toast(){}}});
+  confirmMailMoves(items,source,account){moves.push({uids:Array.from(items,item=>item.uid),source,account});events.push('retire');},
+  mailTool:(_,args)=>{calls.push(args.uid);const d=deferred();pending.push(d);return d.promise;},notifyBadge(){},refreshMail:async()=>{events.push('refresh');},PrismAPI:{toast:(message,kind)=>{toasts.push({message,kind});events.push('toast');}}});
+ vm.runInContext(management.slice(management.indexOf('function mailTrashFeedback('),management.indexOf('const mailMessageActions=')),ctx);
  vm.runInContext(selection,ctx);const api=ctx.window.PrismMailSelection;
  const items=Array.from({length:6},(_,i)=>({uid:i+1,subject:'Message '+(i+1)}));api.render(items,{account:'A'});
  for(const item of items){const checkbox=api.checkbox(item);checkbox.checked=true;checkbox.onchange();}
- return {api,pending,calls,ctx};
+ return {api,pending,calls,moves,events,toasts,ctx};
 }
 test('UID invalidation stops queued batch requests while its three in-flight requests finish',async()=>{
  const f=batchFixture(),job=f.api.run('archive');assert.deepEqual(f.calls,[1,2,3]);
@@ -75,6 +78,44 @@ test('UID invalidation stops queued batch requests while its three in-flight req
  f.pending.splice(0).forEach(item=>item.resolve());const result=await job;
  assert.deepEqual(f.calls,[1,2,3]);assert.equal(result.confirmed.length,3);assert.deepEqual(Array.from(result.unprocessed,item=>item.uid),[4,5,6]);
  assert.equal(f.ctx.current,replacement,'late completion from an invalidated batch must not clear a replacement reader');
+ assert.deepEqual(f.moves,[],'an invalidated batch must not remove rows whose old UIDs may now refer to other messages');
+});
+test('batch Trash retires only confirmed rows, once, before refreshing the matching mailbox',async()=>{
+ const f=batchFixture(),job=f.api.run('trash');
+ assert.deepEqual(f.moves,[],'in-flight requests must not remove rows before acknowledgement');
+ const [first,uncertain,third]=f.pending.splice(0);
+ uncertain.reject(Object.assign(Error('Mailbox changed; outcome unconfirmed'),{status:409}));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(f.moves,[],'an uncertain outcome must not retire a row');
+ first.resolve();third.resolve();
+ const result=await job;
+ assert.deepEqual(f.calls,[1,2,3]);
+ assert.deepEqual(f.moves,[{uids:[1,3],source:'INBOX',account:'A'}]);
+ assert.deepEqual(f.events,['retire','toast','refresh']);
+ assert.deepEqual(f.toasts,[{message:'2 messages moved to Trash. 1 move could not be confirmed. 3 messages not processed.',kind:'error'}]);
+ assert.equal(result.confirmed.length,2);assert.equal(result.unconfirmed.length,1);assert.equal(result.unprocessed.length,3);
+});
+test('one selected message gets the same floating confirmation as the open-message Trash button',async()=>{
+ const f=batchFixture();
+ const snapshot={action:'trash',folder:'INBOX',account:'A',items:[{uid:1}]};
+ const job=f.api.run('trash',undefined,snapshot);
+ assert.deepEqual(f.toasts,[],'no confirmation may appear before the mail server replies');
+ f.pending[0].resolve();await job;
+ assert.deepEqual(f.toasts,[{message:'Message moved to Trash.',kind:'ok'}]);
+ assert.deepEqual(f.events,['retire','toast','refresh']);
+});
+test('several selected messages receive one counted success notification',async()=>{
+ const f=batchFixture(),job=f.api.run('trash');
+ while(f.pending.length){f.pending.splice(0).forEach(item=>item.resolve());await new Promise(resolve=>setImmediate(resolve));}
+ await job;
+ assert.deepEqual(f.toasts,[{message:'6 messages moved to Trash.',kind:'ok'}]);
+});
+test('a completely unconfirmed selection never announces a successful move',async()=>{
+ const f=batchFixture(),job=f.api.run('trash');
+ f.pending.splice(0).forEach(item=>item.reject(Object.assign(Error('Outcome unknown'),{status:409})));
+ await job;
+ assert.deepEqual(f.toasts,[{message:'3 moves could not be confirmed. 3 messages not processed.',kind:'error'}]);
+ assert.equal(f.moves.length,0);
 });
 test('clearing a selection during ordinary navigation does not cancel its captured batch',async()=>{
  const f=batchFixture(),job=f.api.run('archive');f.api.clear();
