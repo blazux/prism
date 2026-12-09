@@ -27,11 +27,7 @@ func TestWidgetFilesAndUploadsCannotFollowOutsideLinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "uploads")); err != nil {
 		t.Fatal(err)
 	}
-	source := filepath.Join(t.TempDir(), "source")
-	if err := os.WriteFile(source, []byte("replacement"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if s.saveChatUpload(source, "private.html") != "" {
+	if s.saveChatUploadBytes([]byte("replacement"), "private.html") != "" {
 		t.Fatal("upload accepted through outside directory")
 	}
 	entries, err := os.ReadDir(outside)

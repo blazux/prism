@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"prism/internal/rag"
 )
@@ -124,42 +125,48 @@ func (s *Server) saveChatImages(images, names []string) ([]attachment, error) {
 // text, blank it for the cases the agent must open itself (HTML pages, unknown
 // binaries), cap it, and always persist the file so a tool can reach it.
 func (s *Server) ingestAttachment(data []byte, filename string) attachment {
+	a := attachment{Name: filename, Path: s.saveChatUploadBytes(data, filename)}
 	ext := strings.ToLower(filepath.Ext(filename))
-
-	tmp, err := os.CreateTemp("", "prism-attach-*"+ext)
-	if err != nil {
-		return attachment{Name: filename}
+	text := ""
+	switch ext {
+	case ".html", ".htm":
+		// Render the saved page rather than filling the prompt with its markup.
+		return a
+	case ".pdf", ".docx", ".xlsx", ".pptx":
+		// Save the original first: extraction or temporary storage can fail without
+		// preventing the agent from opening the file with its own tools.
+		tmp, err := os.CreateTemp("", "prism-attach-*"+ext)
+		if err != nil {
+			return a
+		}
+		defer os.Remove(tmp.Name())
+		_, writeErr := tmp.Write(data)
+		closeErr := tmp.Close()
+		if writeErr != nil || closeErr != nil {
+			return a
+		}
+		text, err = rag.ParseFile(tmp.Name())
+		if err != nil {
+			return a
+		}
+	default:
+		// Source files and other plain text must keep their exact characters and
+		// indentation; document typography repairs can change program contents.
+		text = string(data)
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return attachment{Name: filename}
-	}
-	tmp.Close()
-
-	text, err := rag.ParseFile(tmp.Name())
-	if err != nil {
-		text = ""
-	}
-	// HTML: ParseFile "succeeds" by handing back markup, so a script-drawn page
-	// inlines as minified JS. Blank it — the agent renders the saved file instead.
-	if ext == ".html" || ext == ".htm" {
-		text = ""
-	}
-	// Any binary ParseFile doesn't know reads whole via its default branch and
-	// comes back as noise. Blank it so it's saved, not inlined.
+	// Unknown binary formats remain available as files without inlining noise.
 	if looksBinary(text) {
-		text = ""
+		return a
 	}
 	if len(text) > attachmentMaxChars {
-		text = text[:attachmentMaxChars] + "\n[... truncated at 100 000 characters ...]"
+		end := attachmentMaxChars
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		text = text[:end] + "\n[... truncated at 100 000 characters ...]"
 	}
-
-	return attachment{
-		Name: filename,
-		Text: text,
-		Path: s.saveChatUpload(tmp.Name(), filename),
-	}
+	a.Text = text
+	return a
 }
 
 // attachmentPreamble is the block prepended to a message for one file: a header

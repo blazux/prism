@@ -18,7 +18,7 @@ let currentAssistantContent = ''
 const widgets = new Map()
 let pendingImages = []      // {data: raw base64, name: original filename} waiting to be sent
 let pendingAttachments = [] // images queued by add_attachment, injected into next assistant bubble
-let pendingFiles  = [] // {name, text} parsed file attachments waiting to be sent
+let pendingFiles  = [] // {name, text, path} uploaded file attachments waiting to be sent
 // The workspace whose dashboard we return to. The live chat session
 // (currentSessionID) follows the view: a workspace id on a dashboard, or the
 // global ASSISTANT session while viewing a global app.
@@ -2287,13 +2287,13 @@ window.promptNewSession = promptNewSession
 
 // ─── File / Image upload ──────────────────────────────────────────────────────
 
-// Images are saved by the chat handler and also sent to vision; documents are parsed on upload.
+// Images also go to vision; other files are saved, with extracted text when available.
 function addAttachment(file) {
   if (!file) return
   if (file.type.startsWith('image/')) {
-    addImageFromFile(file)
+    return addImageFromFile(file)
   } else {
-    addFileAttachment(file)
+    return addFileAttachment(file)
   }
 }
 window.addAttachment = addAttachment
@@ -2373,14 +2373,16 @@ function renderPreviews() {
   })
 }
 
-// Paste images from clipboard (e.g. screenshot)
+// Paste files, including screenshots, while leaving ordinary text paste alone.
 document.addEventListener('paste', e => {
   if (!chatOpen) return
   const items = e.clipboardData?.items
   if (!items) return
   for (const item of items) {
-    if (item.type.startsWith('image/')) {
-      addImageFromFile(item.getAsFile())
+    if (item.kind === 'file') {
+      const file = item.getAsFile()
+      if (!file) continue
+      addAttachment(file)
       e.preventDefault()
     }
   }

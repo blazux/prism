@@ -48,21 +48,17 @@ func (s *Server) handleChatFileUpload(w http.ResponseWriter, r *http.Request) {
 	// Extract text if we can, blank it for files the agent must open itself, and
 	// save the bytes to the workspace — shared with the chat channels.
 	a := s.ingestAttachment(data, header.Filename)
+	if a.Path == "" {
+		http.Error(w, "could not save file in the workspace", http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"name": a.Name, "text": a.Text, "path": a.Path})
 }
 
-// saveChatUpload copies a chat upload into the workspace uploads/ dir and returns
-// its workspace-relative path (empty on failure — extraction-only still works).
-func (s *Server) saveChatUpload(srcPath, origName string) string {
-	data, err := os.ReadFile(srcPath)
-	if err != nil {
-		return ""
-	}
-	return s.saveChatUploadBytes(data, origName)
-}
-
+// saveChatUploadBytes saves the original file and returns its workspace-relative
+// path, or an empty string on failure.
 func (s *Server) saveChatUploadBytes(data []byte, origName string) string {
 	// Serialize filename selection with the write so simultaneous uploads with
 	// the same name cannot overwrite one another.
@@ -459,18 +455,9 @@ func collectHeadlessResponse(ctx context.Context, events <-chan agent.Event, tap
 // falls back to reading a file whole for any extension it doesn't handle, so a
 // pcap, a zip or an executable arrives here as a string of noise.
 //
-// A NUL byte is the giveaway — no text format we accept contains one — and
-// invalid UTF-8 catches the rest. Only the head is examined: a 100 MB capture
-// should not be scanned to learn what its first bytes already say.
+// A NUL byte is the giveaway, and invalid UTF-8 catches other binary content.
+// Inspect the whole bounded upload so binary bytes beyond the head cannot leak
+// into the prompt, and a UTF-8 rune crossing a sample boundary remains valid.
 func looksBinary(text string) bool {
-	head := text
-	if len(head) > 8192 {
-		head = head[:8192]
-	}
-	if strings.ContainsRune(head, 0) {
-		return true
-	}
-	// A multi-byte rune can straddle the cut, so only trust invalid UTF-8 when the
-	// text is short enough to be read whole.
-	return len(text) <= 8192 && !utf8.ValidString(text)
+	return strings.ContainsRune(text, 0) || !utf8.ValidString(text)
 }
