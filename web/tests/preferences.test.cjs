@@ -94,6 +94,30 @@ test('an account switch stops writes from the old page', async () => {
   assert.equal(f.requests.length, 2)
 })
 
+test('background reactivity is saved with the account and ignores browser-owned values', async () => {
+  const key = 'prism-bgfx-reactive'
+  const f = fixture({[key]: '1'})
+  await f.reply(0, {[key]: '0'})
+  await f.preferences.ready
+  assert.equal(f.preferences.getItem(key), '0')
+  assert.equal(f.preferences.legacyCount(), 0)
+  f.preferences.setItem(key, '1')
+  const saved = f.preferences.flush()
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests[1].body)), {owner: 'u42', values: {[key]: '1'}})
+  await f.reply(1, {[key]: '1'})
+  assert.equal(await saved, true)
+  const anotherDevice = fixture()
+  await anotherDevice.reply(0, {[key]: '1'})
+  await anotherDevice.preferences.ready
+  assert.equal(anotherDevice.preferences.getItem(key), '1')
+  const legacyOnly = fixture({[key]: '0'})
+  await legacyOnly.reply(0, {}, {owner: 'mono', legacyImportAllowed: true})
+  await legacyOnly.preferences.ready
+  assert.equal(legacyOnly.requests.length, 1, 'this account preference must not trigger a browser import')
+  assert.equal(legacyOnly.preferences.getItem(key), null)
+  assert.equal(legacyOnly.preferences.legacyCount(), 0)
+})
+
 test('edits made while an earlier save is in flight are saved afterwards', async () => {
   const f = fixture()
   await f.reply(0, {'prism-theme': 'original'})

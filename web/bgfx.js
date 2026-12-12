@@ -20,9 +20,13 @@
 
   let canvas, ctx, w = 0, h = 0;
   let traces = [], pads = [], chips = [], pulses = []; // circuit
-  let circuitBoard, circuitTime = null;
+  let circuitBoard, circuitTime = null, circuitRoutes = [];
   let parts = [], shooters = []; // particle effects
   let effect = null, raf = null, active = false;
+  const ACTIVITY_PHASES = ['preparing', 'thinking', 'responding', 'tools', 'waiting', 'done', 'error'];
+  const reaction = Object.fromEntries(ACTIVITY_PHASES.map(phase => [phase, 0]));
+  let activityPhase = 'idle', activityTime = 0, activityFrame = null, completionAge = 0;
+  let reactive = document.documentElement.getAttribute('data-bgfx-reactive') !== 'false';
 
   let colAccent = '#7c4dff', colCyan = '#21e6ff', colText = '#e8e8f0', colWarm = '#ff9e64';
   const GLYPHS = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎ0123456789:.=*+<>';
@@ -30,6 +34,59 @@
   const motion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
   let reduceMotion = !!(motion && motion.matches);
   function rand(a, b) { return a + Math.random() * (b - a); }
+
+  function readActivity(value) {
+    const phase = ACTIVITY_PHASES.includes(value?.phase) ? value.phase : 'idle';
+    if (phase === 'done' && phase !== activityPhase) completionAge = 0;
+    activityPhase = phase;
+  }
+  function resetReaction() {
+    for (const phase of ACTIVITY_PHASES) reaction[phase] = 0;
+    activityFrame = null;
+  }
+  function advanceReaction(time) {
+    const dt = activityFrame === null ? 0 : Math.min(0.05, Math.max(0, (time - activityFrame) / 1000));
+    activityFrame = time;
+    activityTime += dt;
+    completionAge += dt;
+    // A phase changes the existing scene's parameters, never its geometry or
+    // particle count. Ease to the new state over roughly half a second.
+    const blend = 1 - Math.exp(-dt / 0.22);
+    for (const phase of ACTIVITY_PHASES) {
+      const target = reactive && !reduceMotion && activityPhase === phase ? 1 : 0;
+      reaction[phase] += (target - reaction[phase]) * blend;
+      if (reaction[phase] < 0.0001) reaction[phase] = 0;
+    }
+  }
+  function activityEnergy() {
+    return reaction.preparing * 0.35 + reaction.thinking * 0.55 + reaction.responding * 0.65 + reaction.tools * 0.8;
+  }
+  function activitySpeed() {
+    return 1 + reaction.preparing * 0.25 + reaction.thinking * 0.35 + reaction.responding * 0.7 + reaction.tools * 0.9 - reaction.waiting * 0.28;
+  }
+  function activityGlow(x, y, radius, color, alpha) {
+    if (alpha < 0.001 || radius <= 0) return;
+    const gradient = ctx.createRadialGradient(x, y, radius * 0.08, x, y, radius);
+    gradient.addColorStop(0, hexToRgba(color, alpha));
+    gradient.addColorStop(1, hexToRgba(color, 0));
+    ctx.fillStyle = gradient;
+    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+  }
+  function beamPacket(from, to, progress, color, alpha, width = 2) {
+    if (alpha < 0.001) return;
+    const dx = to.x - from.x, dy = to.y - from.y, length = Math.hypot(dx, dy);
+    if (length < 1) return;
+    const fade = Math.min(1, progress * 9) * Math.min(1, (1 - progress) * 9);
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineWidth = width;
+    for (let segment = 0; segment < 4; segment++) {
+      const a = Math.max(0, progress - 0.10 + segment * 0.025), b = Math.max(0, progress - 0.10 + (segment + 1) * 0.025);
+      ctx.strokeStyle = hexToRgba(color, alpha * (segment + 1) / 4 * fade);
+      ctx.beginPath(); ctx.moveTo(from.x + dx * a, from.y + dy * a);
+      ctx.lineTo(from.x + dx * b, from.y + dy * b); ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   function hexToRgba(hex, a) {
     hex = (hex || '').trim().replace('#', '');
@@ -86,7 +143,7 @@
       spawn() { elapsed = 0; previous = null; scene = w && h ? build() : null; },
       frame(time) {
         if (Number.isFinite(time)) {
-          if (previous !== null) elapsed += Math.min(0.05, Math.max(0, (time - previous) / 1000));
+          if (previous !== null) elapsed += Math.min(0.05, Math.max(0, (time - previous) / 1000)) * activitySpeed();
           previous = time;
         }
         draw();
@@ -96,6 +153,7 @@
     };
   }
   // ─── Circuit (cyberpunk) ──────────────────────────────────────────────────
+  const CIRCUIT_SIGNAL_COPIES = 2;
   function traceLen(pts) {
     let L = 0;
     for (let i = 0; i < pts.length - 1; i++) L += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
@@ -166,15 +224,24 @@
         );
       }
     }
-    // Independent signals keep the buses busy, with traffic in both directions.
+    // Reserve a bounded signal pool once. Activity reveals more of it without
+    // reallocating particles or changing the board between phases.
     const routes = traces.map((_, i) => i);
-    const count = Math.min(72, Math.max(6, Math.round(w * h / 26000)), routes.length);
+    const count = Math.min(96, Math.max(24, Math.round(w * h / 15000)), routes.length);
     for (let i = 0; i < count; i++) {
       const ti = routes.splice(Math.floor(Math.random() * routes.length), 1)[0];
       const path = i % 3 ? traces[ti] : traces[ti].slice().reverse();
       const len = traceLen(path), tail = rand(64, 104), cycle = len + tail + rand(30, 90);
-      pulses.push({ ti, path, len, tail, cycle, dist: rand(0, cycle), speed: rand(220, 360), color: i % 3 ? colAccent : colCyan });
+      const dist = rand(0, cycle), speed = rand(220, 360);
+      for (let copy = 0; copy < CIRCUIT_SIGNAL_COPIES; copy++) {
+        pulses.push({ rank: i, ti, path, len, tail, cycle, dist: (dist + copy * cycle / CIRCUIT_SIGNAL_COPIES) % cycle, speed });
+      }
     }
+    circuitRoutes = traces.filter((_, i) => i % 8 === 0).slice(0, 20).map(points => {
+      const near = point => (point.x - w / 2) ** 2 + (point.y - h / 2) ** 2;
+      const path = near(points[0]) < near(points[points.length - 1]) ? points.slice().reverse() : points;
+      return { path, out: path.slice().reverse(), length: traceLen(path) };
+    });
     // Etched copper, pads and components are painted once, not on every frame.
     circuitBoard = document.createElement('canvas');
     circuitBoard.width = w; circuitBoard.height = h;
@@ -227,21 +294,32 @@
     }
     ctx.stroke();
   }
-  function drawPulse(pl) {
+  function circuitSignalColors() {
+    const blue = '#55b6ff', yellow = colAccent, thinking = reaction.thinking;
+    const mixed = '#' + [1, 3, 5].map(offset => {
+      const warm = parseInt(yellow.slice(offset, offset + 2), 16);
+      const cool = parseInt(blue.slice(offset, offset + 2), 16);
+      return Math.round(warm + (cool - warm) * thinking).toString(16).padStart(2, '0');
+    }).join('');
+    // One lane stays blue and one stays yellow. The two middle lanes change
+    // gradually: yellow dominates idle/work, blue dominates reasoning.
+    return [blue, mixed, mixed, yellow];
+  }
+  function drawPulse(pl, color, opacity) {
     if (pl.dist > pl.len + pl.tail) return;
     const pts = pl.path;
-    ctx.shadowColor = pl.color; ctx.shadowBlur = 7;
+    ctx.shadowColor = color; ctx.shadowBlur = 7;
     ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     // Draw the tail along the path itself so it stays on the copper at corners.
     for (let i = 0; i < 8; i++) {
       const from = Math.max(0, pl.dist - pl.tail + pl.tail * i / 8);
       const to = Math.min(pl.len, pl.dist - pl.tail + pl.tail * (i + 1) / 8);
-      ctx.strokeStyle = hexToRgba(pl.color, 0.75 * ((i + 1) / 8) ** 2);
+      ctx.strokeStyle = hexToRgba(color, opacity * 0.75 * ((i + 1) / 8) ** 2);
       strokeTraceRange(pts, from, to);
     }
     if (pl.dist <= pl.len) {
       const p = posOnTrace(pts, pl.dist);
-      ctx.fillStyle = hexToRgba(colText, 0.9);
+      ctx.fillStyle = hexToRgba(colText, opacity * 0.9);
       ctx.beginPath(); ctx.arc(p.x, p.y, 1.4, 0, Math.PI * 2); ctx.fill();
     }
     ctx.shadowBlur = 0;
@@ -250,14 +328,58 @@
     if (!w || !h) return;
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(circuitBoard, 0, 0);
-    for (const pl of pulses) drawPulse(pl);
+    const density = Math.min(1, 0.10 + reaction.preparing * 0.12 + reaction.responding * 0.30 + reaction.tools * 0.42 + reaction.thinking * 0.90);
+    const visible = Math.max(6, pulses.length / CIRCUIT_SIGNAL_COPIES * density), colors = circuitSignalColors();
+    for (const pulse of pulses) {
+      const opacity = Math.max(0, Math.min(1, (visible - pulse.rank) / 3));
+      if (opacity > 0) drawPulse(pulse, colors[pulse.rank % 4], opacity);
+    }
+    drawCircuitActivity(colors);
+  }
+  function drawCircuitActivity(colors) {
+    const energy = activityEnergy(), breath = 0.65 + 0.35 * Math.sin(activityTime * 1.55);
+    if (energy + reaction.waiting + reaction.done + reaction.error < 0.001) return;
+    ctx.save();
+    for (let i = 0; i < chips.length; i++) {
+      if (chips.length > 24 && i % 2) continue;
+      const chip = chips[i], pulse = 0.6 + Math.sin(activityTime * 2.8 + i * 1.7) * 0.4;
+      const level = reaction.preparing * 0.10 + reaction.thinking * (0.13 + pulse * 0.14) + reaction.responding * 0.09 + reaction.tools * 0.13;
+      activityGlow(chip.x, chip.y, 57, colors[1], level + reaction.waiting * 0.065 * breath);
+      activityGlow(chip.x, chip.y, 48, colWarm, reaction.error * 0.11);
+      ctx.strokeStyle = hexToRgba(colors[1], level + reaction.waiting * 0.13 * breath);
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(chip.x - 26, chip.y - 18, 52, 36);
+    }
+    const incoming = reaction.preparing * 0.24 + reaction.thinking * 0.65;
+    const outgoing = reaction.responding * 0.32 + reaction.tools * 0.40;
+    for (let i = 0; i < circuitRoutes.length; i++) {
+      const route = circuitRoutes[i];
+      for (let copy = 0; copy < CIRCUIT_SIGNAL_COPIES; copy++) {
+        const progress = (activityTime * 0.72 + i * 0.137 + copy / CIRCUIT_SIGNAL_COPIES) % 1;
+        for (const [path, alpha] of [[route.path, incoming], [route.out, outgoing]]) {
+          if (alpha < 0.001) continue;
+          const distance = progress * (route.length + 45);
+          ctx.strokeStyle = hexToRgba(colors[i % 4], alpha);
+          ctx.lineWidth = 1.6 + reaction.tools * 0.6;
+          strokeTraceRange(path, Math.max(0, distance - 45), Math.min(route.length, distance));
+        }
+        if (reaction.done > 0.001 && completionAge < 1.7 && completionAge >= copy * 0.18) {
+          const distance = Math.min(1, (completionAge - copy * 0.18) / 1.2) * route.length;
+          ctx.strokeStyle = hexToRgba(colors[i % 4], reaction.done * 0.42 * Math.max(0, 1 - completionAge / 1.7));
+          ctx.lineWidth = 2.2;
+          strokeTraceRange(route.out, Math.max(0, distance - 55), distance);
+        }
+      }
+    }
+    ctx.restore();
   }
   function frameCircuit(time) {
     // Pixels per second, independent of a 60/120/144 Hz display. Clamp after a
     // stalled frame; hidden pages stop through the shared lifecycle below.
     const dt = circuitTime === null ? 0 : Math.min(0.05, Math.max(0, (time - circuitTime) / 1000));
     circuitTime = time;
-    for (const pl of pulses) pl.dist = (pl.dist + pl.speed * dt) % pl.cycle;
+    const speed = 1 + reaction.preparing * 0.20 + reaction.responding * 0.45 + reaction.tools * 0.60 + reaction.thinking * 0.85 - reaction.waiting * 0.28;
+    for (const pl of pulses) pl.dist = (pl.dist + pl.speed * dt * speed) % pl.cycle;
     staticCircuit();
   }
 
@@ -275,14 +397,27 @@
         paint.fillStyle = hexToRgba(lead ? colText : colAccent, lead ? depth : depth * (0.06 + 0.73 * (row / count) ** 1.7));
         paint.fillText(GLYPHS[Math.floor(rand(0, GLYPHS.length))], 1, row * lineHeight);
       }
-      return { image, x: Math.round(i * spacing + (spacing - fontSize) / 2),
+      return { image, fontSize, head: (count - 1) * lineHeight, glyph: GLYPHS[i % GLYPHS.length], x: Math.round(i * spacing + (spacing - fontSize) / 2),
         offset: rand(0, h + image.height + 90), speed: rand(35, 95) * (0.7 + depth * 0.5) };
     });
   }
   function drawDigitalRain(scene, seconds) {
-    for (const stream of scene) {
+    const energy = activityEnergy();
+    for (let i = 0; i < scene.length; i++) {
+      const stream = scene[i];
       const y = (stream.offset + seconds * stream.speed) % (h + stream.image.height + 90) - stream.image.height;
       ctx.drawImage(stream.image, stream.x, Math.round(y));
+      const head = y + stream.head;
+      if (head < 0 || head > h || (energy + reaction.waiting + reaction.done + reaction.error) < 0.001) continue;
+      const rhythm = 0.7 + 0.3 * Math.sin(activityTime * 2.4 + i * 0.8);
+      ctx.font = stream.fontSize + 'px monospace'; ctx.textBaseline = 'top';
+      ctx.fillStyle = hexToRgba(reaction.error > 0.01 ? colWarm : colText,
+        energy * 0.38 * rhythm + reaction.waiting * 0.12 + reaction.done * 0.22 + reaction.error * 0.15);
+      ctx.fillText(stream.glyph, stream.x + 1, Math.round(head));
+      if (reaction.tools > 0.01 && i % 4 === 0) {
+        ctx.fillStyle = hexToRgba(colAccent, reaction.tools * 0.12);
+        ctx.fillRect(stream.x, head - 50, stream.fontSize, 45);
+      }
     }
   }
 
@@ -295,8 +430,8 @@
   function frameStars() {
     ctx.clearRect(0, 0, w, h);
     for (const s of parts) {
-      s.tw += s.sp; s.x += s.dx; if (s.x < 0) s.x += w; else if (s.x > w) s.x -= w;
-      const a = 0.3 + 0.5 * (0.5 + 0.5 * Math.sin(s.tw));
+      s.tw += s.sp * activitySpeed(); s.x += s.dx * activitySpeed(); if (s.x < 0) s.x += w; else if (s.x > w) s.x -= w;
+      const a = Math.min(1, 0.3 + 0.5 * (0.5 + 0.5 * Math.sin(s.tw)) + activityEnergy() * 0.12);
       ctx.fillStyle = hexToRgba(colText, a);
       ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
     }
@@ -322,7 +457,7 @@
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = hexToRgba(colText, 0.85);
     for (const p of parts) {
-      p.y += p.sp; p.ph += 0.01;
+      p.y += p.sp * activitySpeed(); p.ph += 0.01 * activitySpeed();
       if (p.y > h + 4) { p.y = -4; p.x = Math.random() * w; }
       const x = p.x + Math.sin(p.ph) * p.sway;
       ctx.globalAlpha = 0.45 + p.r / 4;
@@ -341,10 +476,10 @@
     ctx.clearRect(0, 0, w, h);
     ctx.globalCompositeOperation = 'lighter';
     for (const p of parts) {
-      p.x += p.vx; p.y += p.vy; p.ph += 0.01;
+      p.x += p.vx * activitySpeed(); p.y += p.vy * activitySpeed(); p.ph += 0.01 * activitySpeed();
       if (p.x < -p.r) p.x = w + p.r; else if (p.x > w + p.r) p.x = -p.r;
       if (p.y < -p.r) p.y = h + p.r; else if (p.y > h + p.r) p.y = -p.r;
-      const a = p.a * (0.6 + 0.4 * Math.sin(p.ph));
+      const a = p.a * (0.6 + 0.4 * Math.sin(p.ph) + activityEnergy() * 0.35 + reaction.waiting * 0.15 * (0.5 + 0.5 * Math.sin(activityTime * 1.5)));
       const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
       g.addColorStop(0, hexToRgba(p.col, a)); g.addColorStop(1, hexToRgba(p.col, 0));
       ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
@@ -362,7 +497,7 @@
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = hexToRgba(colAccent, 0.5);
     for (const p of parts) {
-      p.y += p.sp; p.ph += 0.012; p.rot += p.rs;
+      p.y += p.sp * activitySpeed(); p.ph += 0.012 * activitySpeed(); p.rot += p.rs * (1 + reaction.thinking * 0.5);
       if (p.y > h + 8) { p.y = -8; p.x = Math.random() * w; }
       const x = p.x + Math.sin(p.ph) * p.sway;
       ctx.save(); ctx.translate(x, p.y); ctx.rotate(p.rot);
@@ -379,15 +514,28 @@
   }
   function frameNetwork() {
     ctx.clearRect(0, 0, w, h);
-    for (const p of parts) { p.x += p.vx; p.y += p.vy; if (p.x < 0 || p.x > w) p.vx *= -1; if (p.y < 0 || p.y > h) p.vy *= -1; }
+    const energy = activityEnergy();
+    for (const p of parts) { p.x += p.vx * activitySpeed(); p.y += p.vy * activitySpeed(); if (p.x < 0 || p.x > w) p.vx *= -1; if (p.y < 0 || p.y > h) p.vy *= -1; }
     const D2 = 130 * 130;
+    let packets = 0;
     ctx.lineWidth = 1;
     for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
       const a = parts[i], b = parts[j], dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy;
-      if (d2 < D2) { ctx.strokeStyle = hexToRgba(colAccent, (1 - d2 / D2) * 0.5); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+      if (d2 < D2) {
+        ctx.strokeStyle = hexToRgba(colAccent, (1 - d2 / D2) * (0.5 + energy * 0.18)); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        if (energy > 0.001 && packets < 12 && (i * 7 + j) % 9 === 0) {
+          beamPacket(a, b, (activityTime * (0.5 + reaction.tools * 0.3) + i * 0.17) % 1, colCyan, energy * 0.55, 1.6);
+          packets++;
+        }
+      }
     }
     ctx.fillStyle = hexToRgba(colAccent, 0.85);
     for (const p of parts) { ctx.beginPath(); ctx.arc(p.x, p.y, 1.6, 0, Math.PI * 2); ctx.fill(); }
+    for (let i = 0; i < parts.length; i += 9) {
+      const p = parts[i], breath = 0.6 + 0.4 * Math.sin(activityTime * 1.5 + i);
+      activityGlow(p.x, p.y, 17, colAccent, energy * 0.13 + reaction.waiting * 0.07 * breath + reaction.done * 0.08);
+      activityGlow(p.x, p.y, 15, colWarm, reaction.error * 0.09);
+    }
   }
 
   // ─── Amber Terminal: scrolling phosphor memory, with a typing cursor ──────
@@ -428,6 +576,19 @@
       if (newest) {
         ctx.fillStyle = hexToRgba(colAccent, 0.38);
         ctx.fillRect(stream.x + ctx.measureText(line.slice(0, visible)).width + 2, y, scene.fontSize * 0.58, scene.fontSize + 1);
+      }
+    }
+    const level = activityEnergy() + reaction.waiting * 0.25 + reaction.error * 0.3;
+    if (level > 0.001) {
+      const y = Math.max(12, h - scene.lineHeight * 1.4);
+      ctx.fillStyle = hexToRgba(reaction.error > 0.01 ? colWarm : colAccent, level * 0.16);
+      ctx.fillRect(0, y - 4, w, scene.lineHeight + 4);
+      // The phosphor line is synthetic artwork, never conversation content.
+      ctx.fillStyle = hexToRgba(colAccent, level * 0.34);
+      for (let column = 0; column < scene.streams.length; column++) {
+        const x = scene.streams[column].x;
+        const width = Math.max(6, (w / scene.streams.length - 50) * ((activityTime * 0.18 + column * 0.2) % 1));
+        ctx.fillRect(x, y + scene.fontSize + 4, width, 1);
       }
     }
   }
@@ -489,6 +650,15 @@
     }
     ctx.fillStyle = hexToRgba(colAccent, 0.08);
     for (let x = 0; x < w; x += scene.unit * 12) ctx.fillRect(x, h * 0.94, scene.unit * 8, scene.unit);
+    const energy = activityEnergy();
+    if (energy + reaction.waiting + reaction.done + reaction.error > 0.001) {
+      const u = scene.unit, x = Math.round(shipX), y = Math.round(scene.shipY + scene.ship.height);
+      ctx.fillStyle = hexToRgba(colCyan, energy * 0.28 + reaction.waiting * 0.12);
+      ctx.fillRect(x - u * 2, y, u * 4, u * (1 + energy * 3));
+      ctx.strokeStyle = hexToRgba(reaction.error > 0.01 ? colWarm : colAccent, energy * 0.24 + reaction.waiting * 0.12 + reaction.done * 0.24 + reaction.error * 0.24);
+      ctx.lineWidth = u;
+      ctx.strokeRect(Math.round(shipX - scene.ship.width * 0.7), Math.round(scene.shipY - u * 2), Math.round(scene.ship.width * 1.4), Math.round(scene.ship.height + u * 4));
+    }
     ctx.restore();
   }
 
@@ -612,6 +782,11 @@
       ctx.strokeStyle = hexToRgba(i % 4 ? colCyan : colAccent, (0.055 + distance * 0.25) * fade);
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     }
+    const energy = activityEnergy();
+    activityGlow(scene.cx, horizon, Math.min(w * 0.28, 240), colAccent,
+      energy * 0.09 + reaction.waiting * 0.04 * (0.6 + 0.4 * Math.sin(activityTime * 1.5)) + reaction.done * 0.06);
+    activityGlow(scene.cx, horizon, Math.min(w * 0.24, 200), colWarm, reaction.error * 0.06);
+    beamPacket({ x: 0, y: horizon }, { x: w, y: horizon }, (activityTime * 0.16) % 1, colCyan, (reaction.responding + reaction.tools) * 0.28, 1.8);
     ctx.restore();
   }
 
@@ -732,7 +907,8 @@
     c.strokeStyle=hexToRgba(colAccent,.065);c.lineWidth=.7;c.beginPath();
     for(const x of [122,127,132,137,142]){c.moveTo(x,6);c.lineTo(x,-25)}
     c.moveTo(113,7);c.lineTo(151,7);c.moveTo(110,11);c.lineTo(154,11);c.stroke();
-    for (const [x,y] of [[46,-111],[46,-77],[119,-151],[119,-113],[196,-88],[94,-70],[161,-70]]) {
+    const windows = [[46,-111],[46,-77],[119,-151],[119,-113],[196,-88],[94,-70],[161,-70]];
+    for (const [x,y] of windows) {
       c.fillStyle = hexToRgba(colCyan, .23);
       c.beginPath();c.moveTo(x,y+13);c.lineTo(x,y+5);c.quadraticCurveTo(x+1,y,x+5,y-4);c.quadraticCurveTo(x+9,y,x+10,y+5);c.lineTo(x+10,y+13);c.closePath();c.fill();
       c.strokeStyle=hexToRgba(colAccent,.11);c.lineWidth=.8;c.stroke();
@@ -758,13 +934,20 @@
       size: rand(8,15) * Math.max(.65, Math.min(1.2,width/1000)),
       speed: rand(5,11) * (i%2 ? -1 : 1), phase: rand(0,Math.PI*2),
     }));
-    return {art, fog, bats, width, height};
+    return {art, fog, bats, width, height, windows: windows.map(([x, y]) => ({x: left + (x + 5) * s, y: base + (y + 5) * s})), castleScale: s};
   }
 
   function drawDracula(scene, seconds) {
     const t = Number.isFinite(seconds) ? seconds : 0;
     ctx.save(); ctx.globalCompositeOperation = 'source-over';
     ctx.drawImage(scene.art, 0, 0);
+    for (let i = 0; i < scene.windows.length; i++) {
+      const window = scene.windows[i], pulse = 0.65 + 0.35 * Math.sin(activityTime * 1.8 + i * 0.9);
+      const level = activityEnergy() * (0.08 + pulse * 0.07) + reaction.waiting * 0.045 * pulse + reaction.done * 0.07;
+      activityGlow(window.x, window.y, 26 * scene.castleScale, colWarm, level + reaction.error * 0.09);
+      ctx.fillStyle = hexToRgba(colWarm, level * 0.7);
+      ctx.fillRect(window.x - 2 * scene.castleScale, window.y - 5 * scene.castleScale, 4 * scene.castleScale, 8 * scene.castleScale);
+    }
     for (const bat of scene.bats) {
       const span=scene.width+80, x=((bat.x+t*bat.speed+40)%span+span)%span-40;
       const y=bat.y+Math.sin(t*.45+bat.phase)*8;
@@ -845,6 +1028,14 @@
       ctx.globalAlpha=.46+bubble.depth*.40;
       const size=bubble.r*2*256/208;
       ctx.drawImage(scene.textures[bubble.texture],-size/2,-size/2,size,size);
+      const energy = activityEnergy(), breath = 0.65 + 0.35 * Math.sin(activityTime * 1.5 + bubble.wobble);
+      const alpha = energy * 0.22 + reaction.waiting * 0.11 * breath + reaction.done * 0.16 + reaction.error * 0.10;
+      if (alpha > 0.001) {
+        ctx.strokeStyle = hexToRgba(reaction.error > 0.01 ? colWarm : colCyan, alpha);
+        ctx.lineWidth = 1.5;
+        const angle = activityTime * 0.5 + bubble.wobble;
+        ctx.beginPath(); ctx.arc(0, 0, bubble.r * 0.97, angle, angle + 1.2 + energy * 0.6); ctx.stroke();
+      }
       ctx.restore();
     }
     ctx.restore();
@@ -947,7 +1138,7 @@
     entryGlow.addColorStop(0, 'rgba(229,244,255,0.23)'); entryGlow.addColorStop(1, 'rgba(229,244,255,0)');
     paint.fillStyle = entryGlow; paint.fillRect(entry.x - radius*.12,entry.y - radius*.12,radius*.24,radius*.24);
 
-    return { art, fronts: [
+    return { art, input, entry, rays, cx, cy, radius, fronts: [
       { ...input, phase: 0.34, rate: 0.035, size: 25 },
       { start: rays[3].exit, end: rays[3].end, color: rays[3].color, phase: 0.26, rate: 0.027, size: 19 },
       { start: rays[5].exit, end: rays[5].end, color: rays[5].color, phase: 0.70, rate: 0.023, size: 16 },
@@ -975,14 +1166,36 @@
       ctx.fillStyle = hexToRgba(front.color, 0.40 * fade);
       ctx.beginPath(); ctx.arc(front.start.x + dx * progress, front.start.y + dy * progress, 1.15, 0, Math.PI * 2); ctx.fill();
     }
+    drawPrismActivity(scene);
     ctx.restore();
+  }
+
+  function drawPrismActivity(scene) {
+    const { input, entry, rays, cx, cy, radius } = scene;
+    const energy = activityEnergy(), breath = 0.6 + 0.4 * Math.sin(activityTime * 1.5);
+    if (!input || energy + reaction.waiting + reaction.done + reaction.error < 0.001) return;
+    const incoming = reaction.preparing * 0.5 + reaction.thinking * 0.2 + reaction.responding * 0.35 + reaction.tools * 0.35;
+    beamPacket(input.start, input.end, (activityTime * 0.63) % 1, input.color, incoming, 2.2);
+    activityGlow(entry.x, entry.y, radius * 0.30, input.color, energy * 0.10 + reaction.waiting * 0.055 * breath);
+    activityGlow(cx, cy, radius * 0.95, colAccent, reaction.thinking * (0.055 + 0.035 * Math.sin(activityTime * 2.2)));
+    activityGlow(entry.x, entry.y, radius * 0.36, colWarm, reaction.error * 0.10);
+    for (let i = 0; i < rays.length; i++) {
+      const ray = rays[i];
+      beamPacket(entry, ray.exit, (activityTime * 0.48 + i * 0.11) % 1, ray.color, reaction.thinking * 0.2 + reaction.tools * 0.12, 1.3);
+      const output = reaction.responding * 0.5 + reaction.tools * 0.55;
+      beamPacket(ray.exit, ray.end, (activityTime * 0.58 + i * 0.08) % 1, ray.color, output, 2.1);
+      if (reaction.done > 0.001 && completionAge < 1.7) {
+        beamPacket(ray.exit, ray.end, Math.min(1, completionAge / 1.2), ray.color,
+          reaction.done * 0.55 * Math.max(0, 1 - completionAge / 1.7), 2.8);
+      }
+    }
   }
 
   // ─── Effect registry + dispatch ────────────────────────────────────────────
   const effects = {
     prism: sceneEffect(spawnPrism, drawPrism),
     circuit: { spawn: genCircuit, frame: frameCircuit, static: staticCircuit,
-      dispose() { circuitBoard = null; traces = []; pads = []; chips = []; pulses = []; } },
+      dispose() { circuitBoard = null; traces = []; pads = []; chips = []; pulses = []; circuitRoutes = []; } },
     matrix: sceneEffect(spawnDigitalRain, drawDigitalRain),
     stars: { spawn: spawnStars, frame: frameStars },
     snow: { spawn: spawnSnow, frame: frameSnow },
@@ -1005,6 +1218,7 @@
   function frame(time) {
     raf = null;
     if (!active) return;
+    advanceReaction(time);
     const e = effects[effect]; if (e && e.frame) e.frame(time);
     raf = requestAnimationFrame(frame);
   }
@@ -1013,6 +1227,8 @@
     if (active) return;
     active = true;
     canvas.style.display = 'block';
+    resetReaction();
+    readActivity(window.PrismAgentActivity?.current?.());
     readColors(); sizeCanvas(); spawn();
     if (reduceMotion) { drawStatic(); return; }
     raf = requestAnimationFrame(frame);
@@ -1036,6 +1252,12 @@
 
   window.addEventListener('prism-theme-change', update);
   window.addEventListener('prism-bgfx-change', update);
+  window.addEventListener('prism-agent-activity', e => readActivity(e.detail));
+  window.addEventListener('prism-bgfx-reactive-change', () => {
+    reactive = document.documentElement.getAttribute('data-bgfx-reactive') !== 'false';
+    readActivity(window.PrismAgentActivity?.current?.());
+    if (!reactive) resetReaction();
+  });
   document.addEventListener('visibilitychange', update);
   if (motion && motion.addEventListener) motion.addEventListener('change', e => { reduceMotion = e.matches; update(); });
   update();

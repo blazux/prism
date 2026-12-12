@@ -4,7 +4,7 @@
   'use strict';
   const keys = new Set([
     'prism-theme', 'prism-custom-themes', 'prism-ui-scale', 'prism-density',
-    'prism-bgfx', 'prism-ui-font', 'prism-chat-side', 'prism-chat-default',
+    'prism-bgfx', 'prism-bgfx-reactive', 'prism-ui-font', 'prism-chat-side', 'prism-chat-default',
     'prism-window-snap', 'active-workspace', 'prism-workspace-icons',
     'chat-drawer-width', 'prism-cal-mode', 'prism-pinned-notes',
     'agent-config', 'prism-approval', 'prism-admin-group', 'vox-supervision-session',
@@ -39,6 +39,8 @@
     const found = {};
     try {
       for (const key of keys) {
+        // This preference has always belonged to the account, never the browser.
+        if (key === 'prism-bgfx-reactive') continue;
         if (Object.hasOwn(values, key)) continue;
         let value = localStorage.getItem(key);
         if (key === 'active-workspace' && value == null) value = localStorage.getItem('active-session');

@@ -285,7 +285,7 @@
   }
 
   // ─── UI preferences (scale / density / animated-bg intensity) ─────────────
-  const SCALE_KEY = 'prism-ui-scale', DENSITY_KEY = 'prism-density', BGFX_KEY = 'prism-bgfx';
+  const SCALE_KEY = 'prism-ui-scale', DENSITY_KEY = 'prism-density', BGFX_KEY = 'prism-bgfx', BGFX_REACTIVE_KEY = 'prism-bgfx-reactive';
   function getPref(k, d) { return preferences.getItem(k) || d; }
   function applyUIScale(v) {
     v = v || getPref(SCALE_KEY, '100'); savePreference(SCALE_KEY, v);
@@ -302,6 +302,12 @@
     document.documentElement.style.setProperty('--bgfx-opacity', String(Number(v) / 100));
     document.documentElement.setAttribute('data-bgfx-disabled', String(Number(v) === 0));
     window.dispatchEvent(new CustomEvent('prism-bgfx-change'));
+  }
+  function applyBgfxReactive(v) {
+    const enabled = v == null ? getPref(BGFX_REACTIVE_KEY, '1') !== '0' : v !== false && String(v) !== '0';
+    savePreference(BGFX_REACTIVE_KEY, enabled ? '1' : '0');
+    document.documentElement.setAttribute('data-bgfx-reactive', String(enabled));
+    window.dispatchEvent(new CustomEvent('prism-bgfx-reactive-change', { detail: { enabled } }));
   }
   // ─── Interface font (overrides --sans) ────────────────────────────────────
   const FONT_KEY = 'prism-ui-font';
@@ -326,7 +332,7 @@
     try {
       const inherited = inheritParentTheme();
       if (!inherited) applyTheme(getThemeId(), broadcast);
-      applyUIScale(); applyDensity(); applyBgfx(); applyChatSide(); applyFont();
+      applyUIScale(); applyDensity(); applyBgfx(); applyBgfxReactive(); applyChatSide(); applyFont();
       if (inherited) {
         inheritParentTheme();
         if (broadcast) broadcastVars(currentVars());
@@ -375,14 +381,14 @@
     THEMES, getAllThemes, getThemeId, activeVars, currentVars, syncFromParent: inheritParentTheme,
     applyTheme, previewVars, composeWidgetDoc, populateSelect,
     saveCustomTheme, deleteCustomTheme, generatePalette,
-    applyUIScale, applyDensity, applyBgfx, applyChatSide, applyFont, getPref,
-    KEYS: { THEME: STORAGE_KEY, SCALE: SCALE_KEY, DENSITY: DENSITY_KEY, BGFX: BGFX_KEY, CHATSIDE: CHATSIDE_KEY, FONT: FONT_KEY },
+    applyUIScale, applyDensity, applyBgfx, applyBgfxReactive, applyChatSide, applyFont, getPref,
+    KEYS: { THEME: STORAGE_KEY, SCALE: SCALE_KEY, DENSITY: DENSITY_KEY, BGFX: BGFX_KEY, BGFX_REACTIVE: BGFX_REACTIVE_KEY, CHATSIDE: CHATSIDE_KEY, FONT: FONT_KEY },
   };
 
   // Server preferences also refresh pages already open in another tab.
   window.addEventListener('prism-preferences-changed', (e) => {
     const keys = e.detail?.keys || [];
-    if (preferencesReady && e.detail?.remote && keys.some(key => [STORAGE_KEY, CUSTOM_KEY, SCALE_KEY, DENSITY_KEY, BGFX_KEY, FONT_KEY, CHATSIDE_KEY].includes(key))) {
+    if (preferencesReady && e.detail?.remote && keys.some(key => [STORAGE_KEY, CUSTOM_KEY, SCALE_KEY, DENSITY_KEY, BGFX_KEY, BGFX_REACTIVE_KEY, FONT_KEY, CHATSIDE_KEY].includes(key))) {
       applyPrefs(true);
       const sel = document.getElementById('theme-select');
       if (sel) populateSelect(sel);

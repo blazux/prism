@@ -31,6 +31,13 @@ is hidden. With reduced motion enabled in your system or browser, animated
 backgrounds become still. Theme changes also reach Prism's apps and widgets that
 use its theme tokens.
 
+**React to agent activity** lets animated backgrounds follow the conversation
+you are viewing. Their movement changes while the agent prepares a response,
+uses tools or writes its answer, then settles when the task finishes. Reasoning
+has its own animation when the model reports that phase.
+Turn this option off to keep the theme's usual animation. The intensity setting
+and your system's reduced-motion preference still apply.
+
 Prism, Midnight, Rosé Pine, Tech, Cyberpunk, Matrix, Synthwave, Dracula, Amber
 Terminal and Arcade show the background through the chat, between the message cards.
 The header and message composer are opaque. Other themes use an opaque panel.

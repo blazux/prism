@@ -429,6 +429,7 @@ function noteTyping(userId){
 let live = false, retry = null, retryDelay = 1000
 function setLive(v){
   live = v
+  if (!v && parent !== window && gid !== null) parent.postMessage({type:'room-activity',group:Number(gid),reset:true},location.origin)
   const bar = $('conn')
   if (!bar) return
   bar.style.display = v ? 'none' : 'block'
@@ -439,7 +440,20 @@ function scheduleReconnect(g){
   if (retry) return
   retry = setTimeout(() => { retry = null; retryDelay = Math.min(retryDelay * 2, 15000); if (gid === g) connect(g,true) }, retryDelay)
 }
+// Only phase metadata leaves the Room frame. Message text, tool arguments and
+// reasoning stay in their existing, permission-checked conversation channels.
+function publishRoomActivity(d){
+  if (parent === window || gid === null) return
+  let event
+  if (d.type === 'activity') event = {type:'run_status',status:d.running ? 'running' : d.queued > 0 ? 'queued' : 'idle'}
+  else if (d.type === 'message' && d.message?.isAgent) event = {type:'run_status',status:d.message.status}
+  else if (d.type === 'agent_stream') event = {type:'activity_phase',phase:'responding'}
+  else if (d.type === 'agent_phase' && ['thinking','preparing'].includes(d.phase)) event = {type:'activity_phase',phase:d.phase}
+  else if (d.type === 'agent_event' && ['tool_use','tool_result'].includes(d.event?.type)) event = {type:d.event.type,id:d.event.id}
+  if (event) parent.postMessage({type:'room-activity',group:Number(gid),event},location.origin)
+}
 function handleRoomEvent(d){
+  publishRoomActivity(d)
   if (d.type === 'room_receipt') {
     handleRoomReceipt(d)
   } else if (d.type === 'history') {
@@ -475,6 +489,7 @@ function connect(g,reconnecting = false){
   const generation = ++roomGeneration
   if (retry){ clearTimeout(retry); retry = null }
   gid = g
+  if (parent !== window) parent.postMessage({type:'room-ready',group:Number(g)},location.origin)
   if (ws){ ws.onclose = null; ws.close() }
   if (!reconnecting){
     msgs = []; msgById.clear(); restoreRoomDraft(g); $('log').innerHTML = ''
@@ -689,7 +704,6 @@ async function init(){
     const requested=new URLSearchParams(location.search).get('group')
     if(requested && [...g.options].some(option=>option.value===requested))g.value=requested
     connect(g.value)
-    if(parent!==window)parent.postMessage({type:'room-ready',group:Number(g.value)},location.origin)
   }
   // A failed read used to claim membership news: "you are not in any group,
   // ask an admin" sent people to open a ticket for a server hiccup.

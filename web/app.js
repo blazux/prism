@@ -25,6 +25,7 @@ let pendingFiles  = [] // {name, text, path} uploaded file attachments waiting t
 let lastWorkspace = PrismPreferences.getItem('active-workspace') || 'default'
 let currentSessionID = lastWorkspace
 let pendingRoomDraft = null
+let activeRoomGroup = null
 
 // Identity for chat avatars: the current user + their personal agent.
 let ME = { uid: '', name: 'You', isAdmin: false, terminalAvailable: true }
@@ -164,7 +165,7 @@ async function connect() {
   ws = socket
 
   ws.onopen  = () => { if (ws !== socket) return; notifyDataChanged({topic:'*',reason:'reconnected'}); closeSecretDialog(); secretRequestID = null; clearChat(); batchLoading = true; send({ type: 'approval_mode', content: approvalMode }); if (currentContext) send({ type: 'set_context', content: currentContext }); if (pendingChats.has(currentSessionID)) send({type:'chat_request_status',requestId:pendingChats.get(currentSessionID).payload.requestId}); renderChatStatus() }
-  ws.onclose = () => { if (ws !== socket) return; setContainerBadge('unknown'); renderChatStatus(); setTimeout(() => { if (ws === socket) connect() }, 2000) }
+  ws.onclose = () => { if (ws !== socket) return; globalThis.PrismAgentActivity?.reset('chat'); setContainerBadge('unknown'); renderChatStatus(); setTimeout(() => { if (ws === socket) connect() }, 2000) }
   ws.onerror = () => {}
   ws.onmessage = (e) => {
     if (ws !== socket) return
@@ -244,7 +245,8 @@ function requestActiveEditor(msg) {
 
 // ─── Server messages ──────────────────────────────────────────────────────────
 
-function handleServerMsg(msg) {
+function handleServerMsg(msg, replaying = false) {
+  if (!replaying && msg.type !== 'run_replay') globalThis.PrismAgentActivity?.handle(msg)
   switch (msg.type) {
     case 'chat_receipt': receiveChatReceipt(msg); break
     case 'conversation_event': receiveConversationEvent(msg); break
@@ -252,8 +254,9 @@ function handleServerMsg(msg) {
     case 'run_replay':
       clearChat()
       activeRunStatus = msg.status
-      handleServerMsg(msg.history)
-      for (const event of msg.events || []) handleServerMsg(event)
+      globalThis.PrismAgentActivity?.replay(msg.status, msg.events || [])
+      handleServerMsg(msg.history, true)
+      for (const event of msg.events || []) handleServerMsg(event, true)
       setStreaming(['running','waiting_for_input','waiting_for_approval'].includes(msg.status))
       renderChatStatus()
       break
@@ -671,6 +674,7 @@ function updateEmptyState() {
 
 window.toggleChat = function() {
   chatOpen = !chatOpen
+  if (appInitialized) globalThis.PrismAgentActivity?.select(currentView?.type === 'app' && currentView.name === 'room' && !chatOpen ? 'room' : 'chat')
   document.getElementById('chat-drawer').classList.toggle('open', chatOpen)
   document.getElementById('chat-fab').classList.toggle('active', chatOpen)
   if (chatOpen) {
@@ -1532,14 +1536,14 @@ function closeSecretDialog() {
 
 window.cancelSecretDialog = function() {
   closeSecretDialog()
-  send({ type: 'secret_response', id: secretRequestID, content: '' })
+  if (send({ type: 'secret_response', id: secretRequestID, content: '' })) globalThis.PrismAgentActivity?.resume()
 }
 
 window.submitSecretDialog = function() {
   const val = document.getElementById('secret-dialog-input').value
   if (!val) return
   closeSecretDialog()
-  send({ type: 'secret_response', id: secretRequestID, content: val })
+  if (send({ type: 'secret_response', id: secretRequestID, content: val })) globalThis.PrismAgentActivity?.resume()
 }
 
 window.handleSecretKey = function(e) {
@@ -1565,6 +1569,7 @@ function personalSessionID(id) {
 function gotoSession(id) {
   id = personalSessionID(id)
   if (id === currentSessionID) return
+  globalThis.PrismAgentActivity?.reset('chat')
   window.PrismChatContext?.close()
   chatDrafts.set(currentSessionID, {text:document.getElementById('chat-input').value,images:pendingImages,files:pendingFiles})
   batchLoading = true
@@ -1674,6 +1679,9 @@ function applyView(view) {
   // loaded document to announce readiness before routing editor calls to it.
   activeEditorSource = null
   currentView = view
+  activeRoomGroup = null
+  globalThis.PrismAgentActivity?.reset('room')
+  globalThis.PrismAgentActivity?.select(view.type === 'app' && view.name === 'room' && !chatOpen ? 'room' : 'chat')
   if(view.type!=='app'||view.name!=='room')pendingRoomDraft=null
   const dash  = document.getElementById('dashboard')
   const dock  = document.getElementById('widget-dock')
@@ -2446,7 +2454,7 @@ function appendApprovalRequest(msg) {
   bar.id = 'tool-approve-' + msg.id
   bar.innerHTML = `<span class="ta-waiting">Waiting for your approval…</span><button class="ta-approve">✓ Approve</button><button class="ta-reject">✕ Reject</button>`
   const answer = (verdict) => {
-    send({ type: 'approval_response', id: msg.id, content: verdict })
+    if (send({ type: 'approval_response', id: msg.id, content: verdict })) globalThis.PrismAgentActivity?.resume()
     bar.remove()
     const o = document.getElementById('tool-out-' + msg.id)
     if (o && verdict === 'approve') { o.classList.remove('approval'); o.innerHTML = '<span class="tool-spinner"></span> Running…' }
@@ -2834,6 +2842,14 @@ window.addEventListener('message', e => {
   if (e.origin !== location.origin && !remoteWidget) return
   const d = e.data
   if (!d || !d.type) return
+  if (d.type === 'room-activity') {
+    const frame = document.getElementById('app-frame')
+    const group = Number(d.group)
+    if (e.origin !== location.origin || e.source !== frame?.contentWindow || currentView?.type !== 'app' || currentView.name !== 'room' || !Number.isSafeInteger(group) || group <= 0 || group !== activeRoomGroup) return
+    if (d.reset) globalThis.PrismAgentActivity?.reset('room')
+    else globalThis.PrismAgentActivity?.handle(d.event, 'room')
+    return
+  }
   if (d.type === 'editor-ready') {
     markEditorReady(e.source, d.app)
     return
@@ -2897,6 +2913,9 @@ window.addEventListener('message', e => {
       input.value=text;autoResizeTextarea(input);input.focus()
     }
   } else if (d.type === 'room-ready' && e.source === document.getElementById('app-frame')?.contentWindow && currentView?.name === 'room') {
+    const group = Number(d.group)
+    if (e.origin !== location.origin || currentView.type !== 'app' || !Number.isSafeInteger(group) || group <= 0 || !MY_GROUPS.some(g => Number(g.groupId) === group)) return
+    if (activeRoomGroup !== group) { activeRoomGroup = group; globalThis.PrismAgentActivity?.reset('room') }
     if (pendingRoomDraft && Number(d.group) === pendingRoomDraft.group) {
       e.source.postMessage({type:'room-draft',group:pendingRoomDraft.group,text:pendingRoomDraft.text},location.origin)
       pendingRoomDraft=null

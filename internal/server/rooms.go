@@ -502,10 +502,12 @@ func (s *Server) runRoomAgent(groupID int64, cfg memory.RoomConfig, fromName, co
 		case "stream":
 			if ev.Content == "<think>" {
 				inThink = true
+				s.rooms.broadcast(groupID, map[string]any{"type": "agent_phase", "messageId": agentMsg.ID, "phase": "thinking"})
 				return
 			}
 			if ev.Content == "</think>" {
 				inThink = false
+				s.rooms.broadcast(groupID, map[string]any{"type": "agent_phase", "messageId": agentMsg.ID, "phase": "preparing"})
 				return
 			}
 			if inThink {

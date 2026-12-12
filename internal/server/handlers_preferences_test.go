@@ -49,7 +49,7 @@ func readPreferenceResponse(t *testing.T, w *httptest.ResponseRecorder) preferen
 func TestUIPreferenceValidation(t *testing.T) {
 	valid := map[string]string{
 		"prism-theme": "custom-17300", "prism-custom-themes": `[{"id":"custom-1","label":"Été 🌈","vars":{"--bg":"#ffeedd","color-scheme":"light"}}]`,
-		"prism-ui-scale": "125", "prism-density": "comfortable", "prism-bgfx": "0", "prism-ui-font": "'IBM Plex Sans', sans-serif",
+		"prism-ui-scale": "125", "prism-density": "comfortable", "prism-bgfx": "0", "prism-bgfx-reactive": "1", "prism-ui-font": "'IBM Plex Sans', sans-serif",
 		"prism-chat-side": "left", "prism-chat-default": "closed", "prism-window-snap": "1", "active-workspace": "u7-finance",
 		"prism-workspace-icons": `{"u7-finance":"🤑","default":"briefcase"}`, "chat-drawer-width": "476.25px",
 		"prism-cal-mode": "agenda", "prism-pinned-notes": `["42","vault/note.md"]`, "agent-config": `{"disabled":["exec_command","mcp_tool"],"combinedToolNotices":["widget"]}`,
@@ -66,7 +66,7 @@ func TestUIPreferenceValidation(t *testing.T) {
 	}
 	for _, item := range [][2]string{
 		{"prism-ui-font", ""}, {"agent-config", "{}"}, {"prism-custom-themes", "[]"}, {"prism-pinned-notes", "[]"}, {"prism-workspace-icons", "{}"},
-		{"prism-admin-group", ""},
+		{"prism-admin-group", ""}, {"prism-bgfx-reactive", "0"},
 		{"prism-pinned-notes", `["` + strings.Repeat("nested/", 100) + `note.md"]`},
 	} {
 		if !validUIPreference(item[0], item[1]) {
@@ -76,7 +76,7 @@ func TestUIPreferenceValidation(t *testing.T) {
 	for _, item := range [][2]string{
 		{"email_password", "private"}, {"u7:prism-theme", "dark"}, {"prism-theme", ""}, {"active-workspace", "../other"},
 		{"prism-ui-scale", "NaN"}, {"prism-bgfx", "101"}, {"prism-density", "unknown"}, {"prism-chat-side", "top"},
-		{"prism-chat-default", "true"}, {"prism-window-snap", "yes"}, {"prism-approval", "enabled"}, {"prism-cal-mode", "year"},
+		{"prism-chat-default", "true"}, {"prism-window-snap", "yes"}, {"prism-bgfx-reactive", "false"}, {"prism-bgfx-reactive", "2"}, {"prism-approval", "enabled"}, {"prism-cal-mode", "year"},
 		{"prism-admin-group", "-1"}, {"prism-admin-group", "group"}, {"vox-supervision-session", "../other"},
 		{"chat-drawer-width", "100vw"}, {"chat-drawer-width", "2px"}, {"prism-ui-font", "line\nbreak"},
 		{"prism-pinned-notes", `{"42":true}`}, {"prism-pinned-notes", `[42]`}, {"prism-pinned-notes", `null`},

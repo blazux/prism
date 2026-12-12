@@ -492,6 +492,8 @@ function renderAppearanceTab(container) {
         <select id="appe-density"><option value="compact">Compact</option><option value="comfortable">Comfortable</option><option value="spacious">Spacious</option></select></div>
       <div class="appe-row"><label>Animated background</label>
         <span style="display:flex;gap:10px;align-items:center;flex:1;max-width:240px"><input type="range" id="appe-bgfx" min="0" max="100" step="5" style="flex:1"><span id="appe-bgfx-val" style="font-size:12px;color:var(--text2);width:34px;text-align:right"></span></span></div>
+      <div class="appe-row"><label for="appe-bgfx-reactive">React to agent activity</label>
+        <span class="toggle-switch"><input type="checkbox" id="appe-bgfx-reactive"><span class="toggle-track"></span></span></div>
       <div class="appe-row"><label>Interface font</label>
         <select id="appe-font">
           <option value="">System (default)</option>
@@ -630,11 +632,13 @@ function renderAppearanceTab(container) {
 
   // Interface prefs
   const scaleSel = pane.querySelector('#appe-scale'), densSel = pane.querySelector('#appe-density')
-  const bgfx = pane.querySelector('#appe-bgfx'), bgfxVal = pane.querySelector('#appe-bgfx-val')
+  const bgfx = pane.querySelector('#appe-bgfx'), bgfxVal = pane.querySelector('#appe-bgfx-val'), bgfxReactive = pane.querySelector('#appe-bgfx-reactive')
   scaleSel.value = T.getPref(T.KEYS.SCALE, '100'); scaleSel.addEventListener('change', () => T.applyUIScale(scaleSel.value))
   densSel.value = T.getPref(T.KEYS.DENSITY, 'comfortable'); densSel.addEventListener('change', () => T.applyDensity(densSel.value))
   bgfx.value = T.getPref(T.KEYS.BGFX, '100'); bgfxVal.textContent = bgfx.value + '%'
   bgfx.addEventListener('input', () => { bgfxVal.textContent = bgfx.value + '%'; T.applyBgfx(bgfx.value) })
+  bgfxReactive.checked = T.getPref(T.KEYS.BGFX_REACTIVE, '1') !== '0'
+  bgfxReactive.addEventListener('change', () => T.applyBgfxReactive(bgfxReactive.checked))
 
   // Interface font (presets + custom). Matches a preset option, else "Custom…".
   const fontSel = pane.querySelector('#appe-font'), fontCustom = pane.querySelector('#appe-font-custom'), fontRow = pane.querySelector('#appe-font-custom-row')
@@ -665,6 +669,7 @@ function renderAppearanceTab(container) {
     scaleSel.value = T.getPref(T.KEYS.SCALE, '100')
     densSel.value = T.getPref(T.KEYS.DENSITY, 'comfortable')
     bgfx.value = T.getPref(T.KEYS.BGFX, '100'); bgfxVal.textContent = bgfx.value + '%'
+    bgfxReactive.checked = T.getPref(T.KEYS.BGFX_REACTIVE, '1') !== '0'
     const savedFont = T.getPref(T.KEYS.FONT, '')
     const isPreset = [...fontSel.options].some(o => o.value === savedFont)
     fontSel.value = isPreset ? savedFont : (savedFont ? '__custom__' : '')

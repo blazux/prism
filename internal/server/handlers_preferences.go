@@ -23,7 +23,7 @@ var preferenceWidth = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)px$`)
 // These are native UI values, not an arbitrary agent_config read/write API.
 var uiPreferenceKeys = map[string]bool{
 	"prism-theme": true, "prism-custom-themes": true, "prism-ui-scale": true,
-	"prism-density": true, "prism-bgfx": true, "prism-ui-font": true,
+	"prism-density": true, "prism-bgfx": true, "prism-bgfx-reactive": true, "prism-ui-font": true,
 	"prism-chat-side": true, "prism-chat-default": true, "prism-window-snap": true,
 	"active-workspace": true, "prism-workspace-icons": true, "chat-drawer-width": true,
 	"prism-cal-mode": true, "prism-pinned-notes": true, "agent-config": true,
@@ -79,7 +79,7 @@ func validUIPreference(key, value string) bool {
 		return oneOf("left", "right")
 	case "prism-chat-default":
 		return oneOf("open", "closed")
-	case "prism-window-snap":
+	case "prism-window-snap", "prism-bgfx-reactive":
 		return oneOf("0", "1")
 	case "prism-approval":
 		return oneOf("auto", "manual")

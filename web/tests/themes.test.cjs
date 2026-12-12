@@ -5,7 +5,7 @@ const source=fs.readFileSync(path.join(__dirname,'../theme.js'),'utf8');
 const historical=['prism','prism-dark','prism-light','graphite','slate','paper','boardroom','midnight','nord','solarized-dark','rose-pine','tech','cyberpunk','matrix','synthwave'];
 
 function boot(storage=new Map(),account=true) {
- const vars=new Map(),attributes=new Map(),listeners=new Map(),messages=[],writes=[];
+ const vars=new Map(),attributes=new Map(),listeners=new Map(),messages=[],writes=[],events=[];
  let resolveReady;
  const ready=new Promise(resolve=>{resolveReady=resolve});
  const frames=[{contentWindow:{postMessage:message=>messages.push({frame:'widget',message})}}];
@@ -21,11 +21,11 @@ function boot(storage=new Map(),account=true) {
   CustomEvent:class {constructor(type,options){this.type=type;this.detail=options?.detail}},matchMedia:()=>media,
   getComputedStyle:()=>root.style,console};
  context.window={document,matchMedia:context.matchMedia,addEventListener(type,fn){if(!listeners.has(type))listeners.set(type,[]);listeners.get(type).push(fn)},
-  dispatchEvent(event){for(const fn of listeners.get(event.type)||[])fn(event)}};
+  dispatchEvent(event){events.push(event);for(const fn of listeners.get(event.type)||[])fn(event)}};
  if(account)context.window.PrismPreferences={getItem:k=>storage.get(k)??null,setItem:(k,v)=>{writes.push([k,String(v)]);storage.set(k,String(v))},ready};
  context.window.parent=context.window;
  vm.createContext(context);vm.runInContext(source,context);
- return {theme:context.window.PrismTheme,vars,attributes,storage,messages,writes,ready:()=>{resolveReady();return ready.then(()=>Promise.resolve())},
+ return {theme:context.window.PrismTheme,vars,attributes,storage,messages,writes,events,ready:()=>{resolveReady();return ready.then(()=>Promise.resolve())},
   preferencesChanged:(key,initial=false)=>context.window.dispatchEvent({type:'prism-preferences-changed',detail:{keys:[key],remote:true,initial}})};
 }
 
@@ -120,6 +120,26 @@ test('loading account preferences and remote changes never save startup defaults
  assert.equal(f.attributes.get('data-theme'),'matrix','late initial preferences did not apply after a retry');
  f.theme.applyTheme('nord');
  assert.deepEqual(f.writes,[['prism-theme','nord']]);
+});
+
+test('agent-reactive backgrounds default on and follow the saved account choice across reloads and tabs',async()=>{
+ const f=boot();await f.ready();
+ const key=f.theme.KEYS.BGFX_REACTIVE;
+ assert.equal(key,'prism-bgfx-reactive');
+ assert.equal(f.attributes.get('data-bgfx-reactive'),'true');
+ assert.deepEqual(f.writes,[],'the default must not overwrite an account preference');
+ f.theme.applyBgfxReactive(false);
+ assert.equal(f.storage.get(key),'0');
+ assert.equal(f.attributes.get('data-bgfx-reactive'),'false');
+ assert.equal(f.events.filter(e=>e.type==='prism-bgfx-reactive-change').at(-1).detail.enabled,false);
+ const reloaded=boot(f.storage);await reloaded.ready();
+ assert.equal(reloaded.attributes.get('data-bgfx-reactive'),'false');
+ reloaded.theme.applyTheme('cyberpunk');
+ assert.equal(reloaded.attributes.get('data-bgfx-reactive'),'false','switching palettes changed the activity preference');
+ f.storage.set(key,'1');f.preferencesChanged(key);
+ assert.equal(f.attributes.get('data-bgfx-reactive'),'true');
+ assert.equal(f.events.filter(e=>e.type==='prism-bgfx-reactive-change').at(-1).detail.enabled,true);
+ assert.deepEqual(f.writes,[[key,'0']],'remote refresh must not save its value again');
 });
 
 test('generated-content theme helper uses memory without account access or browser persistence',()=>{

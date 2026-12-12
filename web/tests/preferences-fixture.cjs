@@ -1,7 +1,7 @@
 // In-memory account preferences for browser fixtures; never use browser storage.
 const nativeKeys = new Set([
   'prism-theme', 'prism-custom-themes', 'prism-ui-scale', 'prism-density',
-  'prism-bgfx', 'prism-ui-font', 'prism-chat-side', 'prism-chat-default',
+  'prism-bgfx', 'prism-bgfx-reactive', 'prism-ui-font', 'prism-chat-side', 'prism-chat-default',
   'prism-window-snap', 'active-workspace', 'prism-workspace-icons',
   'chat-drawer-width', 'prism-cal-mode', 'prism-pinned-notes',
   'agent-config', 'prism-approval', 'prism-admin-group', 'vox-supervision-session',
