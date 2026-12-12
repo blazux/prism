@@ -36,6 +36,23 @@ Still in **Admin → Shared agent**, in the **Webex integration** section:
    name). **1:1 space** — it answers every message.
 3. Each space keeps its own conversation history. The bot ignores its own posts.
 
+## Files in replies
+
+Ask the shared agent to create a file and attach it to its reply, for example a
+PDF report, spreadsheet or diagram. The agent uses `add_attachment` as it does
+in Prism. The reply text appears first, followed by a separate Webex message for
+each file.
+
+Files are uploaded directly to Webex; recipients do not need a Prism login to
+download them. Webex accepts files up to 100 MB each. Webex may restrict access
+according to your organization's file policies. If an upload fails, Prism
+reports that part of the reply could not be delivered.
+
+File creation and attachment use the same group tool policy and per-sender
+**Trigger tools** permissions as other tool calls. Scheduled answers and webhook
+deliveries with `deliver:"webex"` also include the files attached by the agent,
+in the group's configured announcement room.
+
 ## Notes
 - The bot runs with your group's rights: the global tool policy tightened by any
   group restrictions, plus the per-sender permission lists above. A blocked tool

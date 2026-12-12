@@ -134,8 +134,8 @@ func (s *Server) webexGroupForSession(ctx context.Context, session string) (int6
 	return 0, fmt.Errorf("Webex delivery requires a group session or a personal account in exactly one group")
 }
 
-// Telegram can upload the snapshots emitted by add_attachment, including in
-// scheduled /api/chat and webhook turns. Other channels retain text delivery.
+// Telegram and Webex upload the snapshots emitted by add_attachment, including
+// in scheduled /api/chat and webhook turns. Other channels retain text delivery.
 func (s *Server) deliverResponseToChannel(ctx context.Context, name, sessionID, text string, files responseAttachments) error {
 	if m, ok := s.channels[name].(*telegramManager); ok {
 		api, chatID, err := m.destination(userIDFromSession(sessionID))
@@ -143,6 +143,21 @@ func (s *Server) deliverResponseToChannel(ctx context.Context, name, sessionID, 
 			return err
 		}
 		return s.tgSendResponse(ctx, api, chatID, sessionID, text, files)
+	}
+	if name == "webex" {
+		m, ok := s.channels[name].(*webexManager)
+		if !ok || m == nil {
+			return fmt.Errorf("Webex unavailable")
+		}
+		gid, err := s.webexGroupForSession(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		c, room, err := m.groupDestination(ctx, gid)
+		if err != nil {
+			return err
+		}
+		return c.sendResponse(ctx, room, sessionID, text, files)
 	}
 	return s.deliverToChannelSession(name, sessionID, text)
 }

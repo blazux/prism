@@ -329,13 +329,21 @@ func (m *webexManager) SendToOwner(text string) error {
 func (m *webexManager) SendToGroup(groupID int64, text string) error {
 	ctx, cancel := context.WithTimeout(m.s.runtimeContext(), 30*time.Second)
 	defer cancel()
+	c, room, err := m.groupDestination(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	return c.postMarkdown(ctx, room, text)
+}
+
+func (m *webexManager) groupDestination(ctx context.Context, groupID int64) (*webexChannel, string, error) {
 	ms := m.s.store()
 	if ms == nil {
-		return fmt.Errorf("database unavailable")
+		return nil, "", fmt.Errorf("database unavailable")
 	}
 	groups, err := ms.ListGroups(ctx)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	found := false
 	for _, group := range groups {
@@ -345,17 +353,17 @@ func (m *webexManager) SendToGroup(groupID int64, text string) error {
 		}
 	}
 	if !found {
-		return fmt.Errorf("Webex group no longer exists")
+		return nil, "", fmt.Errorf("Webex group no longer exists")
 	}
 	c := &webexChannel{s: m.s, groupID: groupID}
 	if !c.Configured() {
-		return fmt.Errorf("Webex is not configured for group %d", groupID)
+		return nil, "", fmt.Errorf("Webex is not configured for group %d", groupID)
 	}
 	room := strings.TrimSpace(c.conf(webexOwnerRoomKey))
 	if room == "" {
-		return fmt.Errorf("choose this group's announcement room in Admin → Shared agent → Webex")
+		return nil, "", fmt.Errorf("choose this group's announcement room in Admin → Shared agent → Webex")
 	}
-	return c.postMarkdown(ctx, room, text)
+	return c, room, nil
 }
 
 // ─── receive loop ─────────────────────────────────────────────────────────────
@@ -617,16 +625,22 @@ func (c *webexChannel) handleMessage(ctx context.Context, m webexMessage) {
 	ms.AddUsage(ctx, 0, sessionID, "channel_msg", "webex", 1, nil)
 	runCtx, cancel := context.WithTimeout(ctx, channelTurnTimeout)
 	defer cancel()
-	resp, err := c.s.runHeadlessChatTap(runCtx, sessionID, text, cfg.AgentModel, cc, nil, roomLimits(cfg))
+	var files responseAttachments
+	resp, err := c.s.runHeadlessChatTap(runCtx, sessionID, text, cfg.AgentModel, cc, files.tap, roomLimits(cfg))
 	if err != nil {
 		log.Printf("[webex-g%d] chat: %v", c.groupID, err)
 		c.postMarkdown(ctx, m.RoomID, channelFailureMessage(err))
 		return
 	}
-	if strings.TrimSpace(resp) == "" {
+	if strings.TrimSpace(resp) == "" && len(files) == 0 {
 		resp = "(no response)"
 	}
-	c.postMarkdown(ctx, m.RoomID, resp)
+	if err := c.sendResponse(runCtx, m.RoomID, sessionID, resp, files); err != nil {
+		log.Printf("[webex-g%d] reply delivery: %v", c.groupID, err)
+		if notifyErr := c.postMarkdown(ctx, m.RoomID, "⚠️ Part of the reply could not be delivered. Please ask the agent to resend it."); notifyErr != nil {
+			log.Printf("[webex-g%d] delivery failure notice: %v", c.groupID, notifyErr)
+		}
+	}
 }
 
 // ─── per-sender authorization ──────────────────────────────────────────────────
@@ -784,16 +798,8 @@ func (c *webexChannel) postMarkdown(ctx context.Context, roomID, text string) er
 		chunk := string(runes[:n])
 		runes = runes[n:]
 		body, _ := json.Marshal(map[string]string{"roomId": roomID, "markdown": chunk})
-		req, _ := http.NewRequestWithContext(ctx, "POST", webexAPI+"/messages", strings.NewReader(string(body)))
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
+		if err := webexPost(ctx, token, "application/json", strings.NewReader(string(body)), int64(len(body))); err != nil {
 			return err
-		}
-		resp.Body.Close()
-		if resp.StatusCode/100 != 2 {
-			return fmt.Errorf("webex post: status %d", resp.StatusCode)
 		}
 	}
 	return nil
